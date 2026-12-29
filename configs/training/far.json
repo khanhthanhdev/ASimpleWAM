@@ -10,6 +10,11 @@
       "global_batch_size": 1024,
       "lr": 1e-4,
       "horizon": 32
+    },
+    "SWEEP-Bench": {
+      "global_batch_size": 256,
+      "lr": 3e-5,
+      "horizon": 16
     }
   }
 }

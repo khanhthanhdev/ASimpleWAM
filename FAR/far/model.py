@@ -24,6 +24,11 @@ class Predictor(nn.Module):
         self.vision_fuser = LayerFusion(dim, config["feature_layers"], config.get("final_layer_weight", 0.7))
         self.task_embed = nn.Embedding(config["num_tasks"], dim)
         self.time_embedder = TimestepEmbedder(dim)
+        if config.get("state_dim"):
+            # Starts at zero, so a head trained without the state predicts the same until training moves it.
+            self.state_embed = nn.Sequential(nn.Linear(config["state_dim"], dim), nn.SiLU(), nn.Linear(dim, dim))
+            nn.init.zeros_(self.state_embed[-1].weight)
+            nn.init.zeros_(self.state_embed[-1].bias)
         self.rope = RotaryEmbedding(config["head_dim"])
         self.transformer = Transformer(dim, config["depth"], config["heads"],
                                        config["head_dim"], hidden, config.get("dropout", 0.0))
@@ -36,6 +41,7 @@ class ActionHead(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.horizon, self.action_dim = config["horizon"], config["action_dim"]
+        self.state_dim = config.get("state_dim", 0)
         self.predictor = Predictor(config)
         self.action_queries = nn.Parameter(torch.randn(1, self.horizon, config["width"]) * 0.02)
         grid = config.get("grid_size", 16)
@@ -51,7 +57,9 @@ class ActionHead(nn.Module):
         mask[patches:, patches:] = torch.ones(self.horizon, self.horizon, dtype=torch.bool).tril()
         self.register_buffer("mask", mask, persistent=False)
 
-    def forward(self, features, task_id):
+    def forward(self, features, task_id, state=None):
+        if (state is not None) != bool(self.state_dim):
+            raise ValueError(f"This head takes {self.state_dim} state values.")
         p = self.predictor
         with torch.autocast(features[0].device.type, enabled=False):
             fused = p.vision_fuser(features)
@@ -62,11 +70,14 @@ class ActionHead(nn.Module):
         # The released head retains its learned zero-time embedding.
         zero_time = torch.zeros(batch, 1, device=vision.device)
         condition = p.time_embedder(zero_time) + p.task_embed(task_id).unsqueeze(1)
-        condition = condition.expand(-1, patches + self.horizon, -1)
+        if state is not None:
+            # bf16 would round joint angles by up to about a degree.
+            with torch.autocast(state.device.type, enabled=False):
+                condition = condition + p.state_embed(state.float()).unsqueeze(1)
         hidden = p.transformer(torch.cat((vision, actions), 1), condition,
-                               self.mask, self.positions, p.rope)
+                               self.mask, self.positions, p.rope, patches)
         with torch.autocast(hidden.device.type, enabled=False):
-            return p.action_head(hidden[:, patches:].float())
+            return p.action_head(hidden.float())
 
 
 class FAR(nn.Module):
@@ -80,10 +91,10 @@ class FAR(nn.Module):
         self.encoder.eval()
         return self
 
-    def forward(self, images, task_id):
+    def forward(self, images, task_id, state=None):
         with torch.no_grad(), torch.autocast(images.device.type, enabled=False):
             features = self.encoder(images)
-        return self.head(features, task_id)
+        return self.head(features, task_id, state)
 
 
 def masked_l1(prediction, target, valid):

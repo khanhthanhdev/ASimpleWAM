@@ -108,7 +108,8 @@ class Attention(nn.Module):
         self.norm_k = nn.RMSNorm(inner, eps=1e-6)
         self.to_out = nn.Sequential(nn.Linear(inner, dim), nn.Dropout(dropout))
 
-    def forward(self, x, mask, positions, rope):
+    def forward(self, x, mask, positions, rope, start=0):
+        """Attend to every token, but return only the tokens from `start` on."""
         q, k, v = self.to_qkv(self.norm(x)).chunk(3, -1)
         q, k = self.norm_q(q), self.norm_k(k)
         batch, length = x.shape[:2]
@@ -116,10 +117,10 @@ class Attention(nn.Module):
                    for value in (q, k, v))
         q, k = rope(q, k, positions)
         output = F.scaled_dot_product_attention(
-            q, k, v, attn_mask=mask[None, None],
+            q[:, :, start:], k, v, attn_mask=mask[None, None, start:],
             dropout_p=self.dropout if self.training else 0.0,
         )
-        return self.to_out(output.transpose(1, 2).reshape(batch, length, -1))
+        return self.to_out(output.transpose(1, 2).reshape(batch, length - start, -1))
 
 
 class FeedForward(nn.Module):
@@ -143,9 +144,9 @@ class Block(nn.Module):
         nn.init.zeros_(self.adaLN_modulation[-1].weight)
         nn.init.zeros_(self.adaLN_modulation[-1].bias)
 
-    def forward(self, x, condition, mask, positions, rope):
+    def forward(self, x, condition, mask, positions, rope, start=0):
         shift1, scale1, gate1, shift2, scale2, gate2 = self.adaLN_modulation(condition).chunk(6, -1)
-        x = x + gate1 * self.attn(self.norm1(x) * (1 + scale1) + shift1, mask, positions, rope)
+        x = x[:, start:] + gate1 * self.attn(self.norm1(x) * (1 + scale1) + shift1, mask, positions, rope, start)
         return x + gate2 * self.mlp(self.norm2(x) * (1 + scale2) + shift2)
 
 
@@ -156,10 +157,12 @@ class Transformer(nn.Module):
         self.layers = nn.ModuleList(Block(dim, heads, head_dim, hidden, dropout) for _ in range(depth))
         self.gradient_checkpointing = False
 
-    def forward(self, x, condition, mask, positions, rope):
-        for block in self.layers:
+    def forward(self, x, condition, mask, positions, rope, start=0):
+        """Return the tokens from `start` on; the last block skips updating the others, which nothing reads."""
+        for index, block in enumerate(self.layers):
+            first = start if index + 1 == len(self.layers) else 0
             if self.training and self.gradient_checkpointing:
-                x = checkpoint(block, x, condition, mask, positions, rope, use_reentrant=False)
+                x = checkpoint(block, x, condition, mask, positions, rope, first, use_reentrant=False)
             else:
-                x = block(x, condition, mask, positions, rope)
+                x = block(x, condition, mask, positions, rope, first)
         return self.norm(x)

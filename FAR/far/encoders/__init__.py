@@ -174,8 +174,10 @@ class FrozenEncoder(nn.Module):
                    "flux2_klein_4b_vae": FluxEncoder}[name]
             self.backbone = cls(path).float()
             taps = self.backbone.taps()
-        for index, layer in enumerate(taps):
-            layer.register_forward_hook(self._hook(index))
+        self._hookless_ijepa = name == "ijepa_h_control"
+        if not self._hookless_ijepa:
+            for index, layer in enumerate(taps):
+                layer.register_forward_hook(self._hook(index))
         self.register_buffer("imagenet_mean", torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1))
         self.register_buffer("imagenet_std", torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1))
         self.requires_grad_(False).eval()
@@ -199,25 +201,36 @@ class FrozenEncoder(nn.Module):
     def forward(self, current):
         if self.training or any(p.requires_grad for p in self.parameters()):
             raise AssertionError("Visual encoder must stay frozen and in eval mode")
+        if self._hookless_ijepa:
+            # Hook-free fast path for I-JEPA-H: bitwise-equivalent to the hooked path and torch.compile-friendly.
+            expected_dtype = self.backbone.embeddings.patch_embeddings.projection.weight.dtype
+            pixels = current if current.dtype == expected_dtype else current.to(expected_dtype)
+            hidden = self.backbone.embeddings(pixels, interpolate_pos_encoding=True)
+            layers = self.backbone.encoder.layer
+            captured = []
+            for idx, layer in enumerate(layers):
+                out = layer(hidden)
+                hidden = out[0] if isinstance(out, tuple) else out
+                if idx + 1 < len(layers):
+                    captured.append(hidden.to(torch.bfloat16))
+            captured.append(self.backbone.layernorm(hidden).to(torch.bfloat16))
+            return tuple(captured)
         if self._captured is not None:
             raise RuntimeError("Concurrent calls to one encoder are not allowed")
         count = len(TAP_CHANNELS[self.name])
         self._captured = [None] * count
         try:
-            if self.name == "ijepa_h_control":
-                final = self.backbone(pixel_values=current, interpolate_pos_encoding=True).last_hidden_state
+            image = F.interpolate(current.float(), (256, 256), mode="bilinear",
+                                  align_corners=False, antialias=True)
+            if self.name in {"vjepa2_h", "dinov3_h", "dinov3_7b", "minimax_h3_base_i2v_vae"}:
+                image = (image.add(1).mul(0.5) - self.imagenet_mean) / self.imagenet_std
+            if self.name == "vjepa2_h":
+                video = image.to(torch.bfloat16).unsqueeze(1).expand(-1, 2, -1, -1, -1)
+                final = self.backbone(pixel_values_videos=video).last_hidden_state
+            elif self.name.startswith("dinov3"):
+                final = self.backbone(pixel_values=image.to(torch.bfloat16)).last_hidden_state[:, self.strip_tokens:]
             else:
-                image = F.interpolate(current.float(), (256, 256), mode="bilinear",
-                                      align_corners=False, antialias=True)
-                if self.name in {"vjepa2_h", "dinov3_h", "dinov3_7b", "minimax_h3_base_i2v_vae"}:
-                    image = (image.add(1).mul(0.5) - self.imagenet_mean) / self.imagenet_std
-                if self.name == "vjepa2_h":
-                    video = image.to(torch.bfloat16).unsqueeze(1).expand(-1, 2, -1, -1, -1)
-                    final = self.backbone(pixel_values_videos=video).last_hidden_state
-                elif self.name.startswith("dinov3"):
-                    final = self.backbone(pixel_values=image.to(torch.bfloat16)).last_hidden_state[:, self.strip_tokens:]
-                else:
-                    final = self.backbone(image)
+                final = self.backbone(image)
             self._captured[-1] = self.canonicalizer.align(final, count - 1)
             if any(feature is None for feature in self._captured):
                 raise AssertionError("One or more native feature taps did not execute")

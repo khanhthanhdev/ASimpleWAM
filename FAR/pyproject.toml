@@ -32,6 +32,7 @@ dependencies = [
 libero = ["mujoco==3.3.2", "robosuite==1.4.0"]
 video = ["imageio-ffmpeg==0.6.0"]
 train = ["h5py>=3.12"]
+sweep = ["pyarrow>=15", "msgpack>=1.0", "websockets>=13", "pydantic>=2", "av>=12"]
 test = ["pytest>=8", "h5py>=3.12"]
 
 [tool.setuptools.packages.find]
@@ -40,3 +41,4 @@ include = ["far*"]
 [tool.setuptools.package-data]
 "far.encoders._native" = ["*.json"]
 "far.benchmarks.compat" = ["_shared/*.py", "_shared/*.json"]
+"far.sweep_bench.sweep_bench_patch" = ["*.py"]

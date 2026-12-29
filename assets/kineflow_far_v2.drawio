@@ -1,0 +1,368 @@
+<mxfile host="app.diagrams.net" modified="2026-12-29T06:00:00.000Z" agent="Antigravity" version="24.7.17" type="device">
+  <diagram id="kineflow-far-v21" name="KineFlow-FAR v2.1 (sweep_v2)">
+    <mxGraphModel dx="1900" dy="1180" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1860" pageHeight="1160" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <!-- ==================== TITLE BANNER ==================== -->
+        <mxCell id="title_banner" value="&lt;b style=&quot;font-size:20px;color:#0F172A;&quot;&gt;KineFlow-FAR v2.1 (sweep_v2) — Dual-Branch Kinematic Flow-Matching Architecture for SWEEP-Bench&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:12px;color:#475569;&quot;&gt;226.9M trainable head (42% smaller than legacy 390.5M)  •  Hookless I-JEPA-H + Trainable HighResDetailBranch (6.8M)  •  Centered BERT Prompts  •  KV-Cached 8L Flow Expert (16 tok)  •  Dynamic Micro-Batched Eval&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#CBD5E1;strokeWidth=1.5;align=center;verticalAlign=middle;spacing=6;" vertex="1" parent="1">
+          <mxGeometry x="20" y="15" width="1820" height="66" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== COLUMN 1: MULTI-MODAL INPUTS ==================== -->
+        <mxCell id="grp_inputs" value="&lt;b&gt;1. Multi-Modal Observations &amp; GPU Aug&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#94A3B8;strokeWidth=1.5;verticalAlign=top;align=left;spacingLeft=10;spacingTop=6;fontSize=13;fontColor=#1E293B;" vertex="1" parent="1">
+          <mxGeometry x="20" y="96" width="255" height="754" as="geometry" />
+        </mxCell>
+
+        <mxCell id="in_ext_prev" value="&lt;b&gt;Exterior Cam t−4 (0.20s ago)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:11px;color:#475569;&quot;&gt;Single-seek PyAV pair • uint8&lt;br&gt;GPU resize → (B, 3, 224, 224) bf16&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F1F5F9;strokeColor=#64748B;strokeWidth=1.2;fontSize=12;fontColor=#0F172A;" vertex="1" parent="1">
+          <mxGeometry x="35" y="132" width="225" height="66" as="geometry" />
+        </mxCell>
+
+        <mxCell id="in_ext" value="&lt;b&gt;Exterior Cam t (Current)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:11px;color:#475569;&quot;&gt;Full aspect ratio (no 2× squash)&lt;br&gt;GPU resize → (B, 3, 224, 224) bf16&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F1F5F9;strokeColor=#64748B;strokeWidth=1.2;fontSize=12;fontColor=#0F172A;" vertex="1" parent="1">
+          <mxGeometry x="35" y="212" width="225" height="66" as="geometry" />
+        </mxCell>
+
+        <mxCell id="in_wrist" value="&lt;b&gt;Wrist Cam t (Current)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:11px;color:#475569;&quot;&gt;Full-res local grasp view&lt;br&gt;GPU resize → (B, 3, 224, 224) bf16&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F1F5F9;strokeColor=#64748B;strokeWidth=1.2;fontSize=12;fontColor=#0F172A;" vertex="1" parent="1">
+          <mxGeometry x="35" y="292" width="225" height="66" as="geometry" />
+        </mxCell>
+
+        <mxCell id="in_gpu_aug" value="&lt;b&gt;✦ Coherent GPU Aug (v2.1)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10.5px;color:#0F766E;&quot;&gt;Shared ±6px shift &amp; ±15% BCS on (ext_t, ext_{t−4})&lt;br&gt;Independent on wrist_t • &lt;b&gt;0 hue shift&lt;/b&gt; (color-safe)&lt;br&gt;Speed-balanced sampling (power=0.0)&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#CCFBF1;strokeColor=#0D9488;strokeWidth=1.4;fontSize=11.5;fontColor=#134E4A;" vertex="1" parent="1">
+          <mxGeometry x="35" y="372" width="225" height="82" as="geometry" />
+        </mxCell>
+
+        <mxCell id="in_prompt" value="&lt;b&gt;Task Prompt + Task ID&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:11px;color:#475569;&quot;&gt;387 SWEEP-80 task strings&lt;br&gt;Hashed n-grams + Frozen BERT-base&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFBEB;strokeColor=#D97706;strokeWidth=1.2;fontSize=12;fontColor=#0F172A;" vertex="1" parent="1">
+          <mxGeometry x="35" y="492" width="225" height="82" as="geometry" />
+        </mxCell>
+
+        <mxCell id="in_proprio" value="&lt;b&gt;Proprioception State (q_t, g_t)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:11px;color:#475569;&quot;&gt;7 Panda joints + 1 gripper (8D)&lt;br&gt;Mean-Std normalized (FP32)&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFBEB;strokeColor=#D97706;strokeWidth=1.2;fontSize=12;fontColor=#0F172A;" vertex="1" parent="1">
+          <mxGeometry x="35" y="612" width="225" height="76" as="geometry" />
+        </mxCell>
+
+        <mxCell id="in_speed" value="&lt;b&gt;Belt Speed v_belt (Optional)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:11px;color:#475569;&quot;&gt;Encoded (|v| − 0.25)/0.15 ∈ [−1, 1]&lt;br&gt;Supports --speed-token or --no-speed&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFBEB;strokeColor=#D97706;strokeWidth=1.2;fontSize=12;fontColor=#0F172A;" vertex="1" parent="1">
+          <mxGeometry x="35" y="726" width="225" height="82" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== COLUMN 2: DUAL-BRANCH VISION & CONDITIONING ==================== -->
+        <mxCell id="grp_vision" value="&lt;b&gt;2. Dual-Branch Visual Perception (v2.1)&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F0F9FF;strokeColor=#0284C7;strokeWidth=1.5;verticalAlign=top;align=left;spacingLeft=10;spacingTop=6;fontSize=13;fontColor=#0C4A6E;" vertex="1" parent="1">
+          <mxGeometry x="305" y="96" width="310" height="364" as="geometry" />
+        </mxCell>
+
+        <mxCell id="enc_ijepa" value="&lt;b&gt;❄ Frozen Hookless I-JEPA-H (ViT-H/14)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10.5px;color:#0369A1;&quot;&gt;Batched (B×3, 3, 224, 224) • 0 Python hooks (bitwise 0.0 diff)&lt;br&gt;32 layers × 256 patches (16×16) × 1280D bf16&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E0F2FE;strokeColor=#0284C7;strokeWidth=1.5;dashed=1;dashPattern=6 4;fontSize=11.5;fontColor=#0C4A6E;" vertex="1" parent="1">
+          <mxGeometry x="320" y="130" width="280" height="82" as="geometry" />
+        </mxCell>
+
+        <mxCell id="dyn_fusion" value="&lt;b&gt;DynamicLayerFusion (Per-View)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10.5px;color:#115E59;&quot;&gt;View base logits (2, 32, 1280) + Cond Gate(c)&lt;br&gt;Vectorized bf16 norm + FP32 weighted sum&lt;br&gt;→ f(ext_t), f(ext_{t−4}), f(wrist_t) ∈ ℝ²⁵⁶ˣ¹²⁸⁰&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#CCFBF1;strokeColor=#0D9488;strokeWidth=1.4;fontSize=11.5;fontColor=#134E4A;" vertex="1" parent="1">
+          <mxGeometry x="320" y="226" width="280" height="92" as="geometry" />
+        </mxCell>
+
+        <mxCell id="detail_branch" value="&lt;b&gt;✦ Trainable HighResDetailBranch (6.8M, v2.1)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10.5px;color:#1E40AF;&quot;&gt;ResNet/GN CNN stem: 224→112→56→28→16×16 (384D)&lt;br&gt;Sub-patch buttons, slots &amp; fragile contours → 1024D&lt;br&gt;+ Pixel-level motion proj(ext_t − ext_{t−4})&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;strokeWidth=1.8;fontSize=11.5;fontColor=#1E3A8A;" vertex="1" parent="1">
+          <mxGeometry x="320" y="336" width="280" height="108" as="geometry" />
+        </mxCell>
+
+        <mxCell id="grp_cond" value="&lt;b&gt;3. Semantic &amp; Fourier Encoders (FP32)&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFBEB;strokeColor=#D97706;strokeWidth=1.5;verticalAlign=top;align=left;spacingLeft=10;spacingTop=6;fontSize=13;fontColor=#78350F;" vertex="1" parent="1">
+          <mxGeometry x="305" y="476" width="310" height="374" as="geometry" />
+        </mxCell>
+
+        <mxCell id="enc_prompt" value="&lt;b&gt;✦ Hybrid PromptEncoder + BERT (v2.1)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10.5px;color:#92400E;&quot;&gt;• Hashed Embedding(4096) + MLP&lt;br&gt;• Centered Frozen BERT-base (768D ckpt buffer)&lt;br&gt;• Task Residual Embed(387) → task_vec (1024D)&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1.6;fontSize=11.5;fontColor=#78350F;" vertex="1" parent="1">
+          <mxGeometry x="320" y="508" width="280" height="88" as="geometry" />
+        </mxCell>
+
+        <mxCell id="enc_proprio" value="&lt;b&gt;Proprioception Encoder (FP32)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:11px;color:#92400E;&quot;&gt;Fourier(8D, 6 freqs → 104D) → MLP&lt;br&gt;→ proprio_vec (1024D)&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1.3;fontSize=12;fontColor=#78350F;" vertex="1" parent="1">
+          <mxGeometry x="320" y="618" width="280" height="72" as="geometry" />
+        </mxCell>
+
+        <mxCell id="enc_speed" value="&lt;b&gt;Belt-Speed &amp; Visual-Motion Encoder&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:11px;color:#92400E;&quot;&gt;Fourier(1D, 6 freqs) → MLP → speed_vec (1024D)&lt;br&gt;+ MotionSummaryProj([mean(Δf), mean(|Δf|)])&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1.3;fontSize=12;fontColor=#78350F;" vertex="1" parent="1">
+          <mxGeometry x="320" y="720" width="280" height="88" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== BOTTOM LEFT: BENCHMARK RESULTS & CUDA ENGINE ==================== -->
+        <mxCell id="card_compare" value="&lt;b style=&quot;font-size:12px;color:#0F172A;&quot;&gt;SWEEP-80×13 Results (20,800 eps)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10.5px;color:#334155;&quot;&gt;• &lt;b&gt;KineFlow v2.0 (ep8): 70.53%&lt;/b&gt; (14,671/20.8k)&lt;br&gt;• Clock-DEM v2: 70.64% (Δ = −22 eps)&lt;br&gt;• PhaseLock-DEM v31: 68.47% (&lt;b&gt;+2.06 pp&lt;/b&gt;)&lt;br&gt;• DEM Baseline e0: 61.82% (&lt;b&gt;+8.71 pp&lt;/b&gt;)&lt;br&gt;• Params: &lt;b&gt;390.5M → 226.9M&lt;/b&gt; (−42%)&lt;br&gt;• v2.1 targets buttons, slots &amp; fragile tasks!&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#475569;strokeWidth=1.4;align=left;verticalAlign=top;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="20" y="870" width="255" height="175" as="geometry" />
+        </mxCell>
+
+        <mxCell id="card_cuda" value="&lt;b style=&quot;font-size:12px;color:#0F172A;&quot;&gt;CUDA &amp; 2× A5000 DDP Optimizations&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10.5px;color:#334155;&quot;&gt;• Single-seek paired PyAV decode (2× faster I/O)&lt;br&gt;• GPU batched uint8→bf16 + CUDA stream prefetch&lt;br&gt;• Hookless ViT + torch.compile + Ampere TF32&lt;br&gt;• Fused AdamW + DDP(gradient_as_bucket_view)&lt;br&gt;• 2× A5000 (bs=16/GPU, gbs=256): &lt;b&gt;~84–89 samp/s&lt;/b&gt;&lt;br&gt;• &lt;b&gt;100% GPU util&lt;/b&gt; • &lt;b&gt;~12 GB&lt;/b&gt; / 24.5 GB VRAM&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F1F5F9;strokeColor=#334155;strokeWidth=1.4;align=left;verticalAlign=top;spacing=8;" vertex="1" parent="1">
+          <mxGeometry x="305" y="870" width="310" height="175" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== COLUMN 3: MOTION FUSION, STAGE A CONTEXT, KINEMATICS ==================== -->
+        <mxCell id="grp_tokens" value="&lt;b&gt;4. Dual-Branch + Motion Fusion → 516 Tokens&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F0FDFA;strokeColor=#0D9488;strokeWidth=1.5;verticalAlign=top;align=left;spacingLeft=10;spacingTop=6;fontSize=13;fontColor=#134E4A;" vertex="1" parent="1">
+          <mxGeometry x="645" y="96" width="360" height="314" as="geometry" />
+        </mxCell>
+
+        <mxCell id="motion_res" value="&lt;b&gt;Temporal Motion-Residual + Detail Additive Fusion&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10.5px;color:#115E59;&quot;&gt;Δf_ext = f(ext_t) − f(ext_{t−4})&lt;br&gt;ext_tok = VisionProj(ext_t) + MotionProj(LN(Δf_ext)) + &lt;b&gt;Detail_ext&lt;/b&gt;&lt;br&gt;wrist_tok = VisionProj(wrist_t) + &lt;b&gt;Detail_wrist&lt;/b&gt;&lt;br&gt;Zero token bloat: stays 256 ext + 256 wrist!&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#CCFBF1;strokeColor=#0D9488;strokeWidth=1.4;fontSize=11.5;fontColor=#134E4A;" vertex="1" parent="1">
+          <mxGeometry x="660" y="132" width="330" height="114" as="geometry" />
+        </mxCell>
+
+        <mxCell id="token_seq" value="&lt;b&gt;516 Context Tokens (dim = 1024)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:11px;color:#312E81;&quot;&gt;• 256 Exterior + ViewEmb(0)  [3D RoPE (0, r, c)]&lt;br&gt;• 256 Wrist + ViewEmb(1)     [3D RoPE (1, r, c)]&lt;br&gt;• 4 Meta: [Task, Proprio, Speed/Motion, Register]&lt;br&gt;  [Meta 3D RoPE: (2, 0..3, 0)]&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E0E7FF;strokeColor=#4F46E5;strokeWidth=1.3;fontSize=12;fontColor=#1E1B4B;" vertex="1" parent="1">
+          <mxGeometry x="660" y="264" width="330" height="126" as="geometry" />
+        </mxCell>
+
+        <mxCell id="grp_ctx" value="&lt;b&gt;5. Stage A: Context Encoder — RUNS ONCE (75.8M)&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EEF2FF;strokeColor=#4F46E5;strokeWidth=1.8;verticalAlign=top;align=left;spacingLeft=10;spacingTop=6;fontSize=13;fontColor=#1E1B4B;" vertex="1" parent="1">
+          <mxGeometry x="645" y="430" width="360" height="310" as="geometry" />
+        </mxCell>
+
+        <mxCell id="ctx_block" value="&lt;b&gt;4× ContextBlock (width=1024, 16H×64D)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:11px;color:#312E81;&quot;&gt;• AdaLN conditioned on (task + proprio + speed/motion)&lt;br&gt;• Bidirectional Self-Attn + 3D RoPE + QK-RMSNorm&lt;br&gt;• SwiGLU FFN (hidden = 2752)&lt;br&gt;• Output Memory C ∈ ℝ^(B × 516 × 1024)&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E0E7FF;strokeColor=#4F46E5;strokeWidth=1.4;fontSize=12;fontColor=#1E1B4B;" vertex="1" parent="1">
+          <mxGeometry x="660" y="468" width="330" height="162" as="geometry" />
+        </mxCell>
+
+        <mxCell id="kv_cache" value="&lt;b&gt;KV Cache Bridge (Computed ONCE)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:11px;color:#5B21B6;&quot;&gt;Precompute (K_ctx, V_ctx) for all 8 Action layers&lt;br&gt;Shape per layer: (B, 12, 516, 64) • Reused across K=4 &amp; ODE&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F3E8FF;strokeColor=#7C3AED;strokeWidth=2;fontSize=12;fontColor=#4C1D95;" vertex="1" parent="1">
+          <mxGeometry x="660" y="650" width="330" height="70" as="geometry" />
+        </mxCell>
+
+        <mxCell id="kin_box" value="&lt;b style=&quot;font-size:13px;color:#881337;&quot;&gt;Per-Horizon Kinematic Lead-Time (FP32)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:11px;color:#9F1239;&quot;&gt;For every action step k ∈ {1..16},  t_k = k · 0.05s:&lt;br&gt;&lt;b&gt;kin_k = [ t_k,  v_enc,  Δx_k = v_mps · t_k ]&lt;/b&gt;&lt;br&gt;Fourier(3D, 6 freqs) → MLP → (B, 16, 768)&lt;br&gt;+ FlowTimeEmbed(τ) + CtxToAct(ctx_cond)&lt;br&gt;&lt;i&gt;→ Unique per-step act_cond ∈ ℝ^(B·K × 16 × 768)&lt;br&gt;Each step k knows exact belt travel (up to 32 cm @ 0.40 m/s)!&lt;/i&gt;&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFE4E6;strokeColor=#E11D48;strokeWidth=1.8;align=left;verticalAlign=top;spacing=10;" vertex="1" parent="1">
+          <mxGeometry x="645" y="762" width="360" height="283" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== COLUMN 4: STAGE B FLOW ACTION EXPERT ==================== -->
+        <mxCell id="grp_act" value="&lt;b&gt;6. Stage B: KV-Cached Flow Action Expert — 16 Tokens Only (121.2M)&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F0FDF4;strokeColor=#16A34A;strokeWidth=1.8;verticalAlign=top;align=left;spacingLeft=10;spacingTop=6;fontSize=13;fontColor=#14532D;" vertex="1" parent="1">
+          <mxGeometry x="1038" y="96" width="392" height="949" as="geometry" />
+        </mxCell>
+
+        <mxCell id="act_in" value="&lt;b&gt;Flow Action Token Input (16 Tokens)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:11px;color:#166534;&quot;&gt;Train (K=4): x_τ = (1−τ)ε + τa  |  Eval: x_0 ~ N(0, I)&lt;br&gt;ActionInProj(x_τ) + ActionQueries → (B·K, 16, 768)&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DCFCE7;strokeColor=#16A34A;strokeWidth=1.4;fontSize=12;fontColor=#14532D;" vertex="1" parent="1">
+          <mxGeometry x="1058" y="140" width="352" height="78" as="geometry" />
+        </mxCell>
+
+        <mxCell id="act_block" value="&lt;b&gt;8× ActionExpertBlock (width=768, 12H×64D)&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ECFDF5;strokeColor=#15803D;strokeWidth=1.6;verticalAlign=top;align=center;spacingTop=8;fontSize=13;fontColor=#14532D;" vertex="1" parent="1">
+          <mxGeometry x="1058" y="252" width="352" height="390" as="geometry" />
+        </mxCell>
+
+        <mxCell id="ab_1" value="&lt;b&gt;1. Per-Horizon AdaLN + Bidirectional Self-Attn&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:11px;color:#166534;&quot;&gt;All 16 action tokens attend bidirectionally (no causal mask)&lt;br&gt;1D Temporal RoPE + QK-RMSNorm&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DCFCE7;strokeColor=#16A34A;strokeWidth=1.2;fontSize=12;fontColor=#14532D;" vertex="1" parent="1">
+          <mxGeometry x="1078" y="294" width="312" height="74" as="geometry" />
+        </mxCell>
+
+        <mxCell id="ab_2" value="&lt;b&gt;2. Per-Horizon AdaLN + KV-Cached Cross-Attn&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:11px;color:#5B21B6;&quot;&gt;Q from 16 actions → Cached (K_ctx, V_ctx) [516 tokens]&lt;br&gt;QK-RMSNorm • Zero re-encoding of vision/context!&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F3E8FF;strokeColor=#7C3AED;strokeWidth=1.6;fontSize=12;fontColor=#4C1D95;" vertex="1" parent="1">
+          <mxGeometry x="1078" y="388" width="312" height="78" as="geometry" />
+        </mxCell>
+
+        <mxCell id="ab_3" value="&lt;b&gt;3. Per-Horizon AdaLN + SwiGLU FFN&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:11px;color:#166534;&quot;&gt;SwiGLU(768 → 2048 → 768)&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DCFCE7;strokeColor=#16A34A;strokeWidth=1.2;fontSize=12;fontColor=#14532D;" vertex="1" parent="1">
+          <mxGeometry x="1078" y="486" width="312" height="64" as="geometry" />
+        </mxCell>
+
+        <mxCell id="ab_cond_note" value="&lt;font style=&quot;font-size:11px;color:#9F1239;&quot;&gt;&lt;b&gt;9× Per-Step AdaLN Modulation:&lt;/b&gt; driven by&lt;br&gt;act_cond(t_k, v_belt, v·t_k, τ) ∈ ℝ^(B·K × 16 × 768)&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFF1F2;strokeColor=#E11D48;strokeWidth=1.2;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="1078" y="570" width="312" height="50" as="geometry" />
+        </mxCell>
+
+        <mxCell id="act_out" value="&lt;b&gt;Final AdaLN + Linear Head (FP32)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:11px;color:#166534;&quot;&gt;Predicts Rectified Flow Velocity Field:&lt;br&gt;&lt;b&gt;v_pred = u_θ(x_τ, τ, C) ∈ ℝ^(B·K × 16 × 8)&lt;/b&gt;&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DCFCE7;strokeColor=#16A34A;strokeWidth=1.5;fontSize=12;fontColor=#14532D;" vertex="1" parent="1">
+          <mxGeometry x="1058" y="674" width="352" height="86" as="geometry" />
+        </mxCell>
+
+        <mxCell id="ode_loop" value="&lt;b style=&quot;font-size:13px;color:#0F766E;&quot;&gt;Inference: Fast 8-Step Midpoint ODE Loop&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:11px;color:#115E59;&quot;&gt;• Schedule: τ_i = 1 − (1 − u_i)^1.25 (denser near τ → 1)&lt;br&gt;• 2nd-order Midpoint update on 16 tokens only&lt;br&gt;• Reuses Stage A KV Cache across all 8 steps&lt;br&gt;• Total denoising cost: &lt;b&gt;~2–3 ms&lt;/b&gt; on RTX A5000&lt;br&gt;• Produces sharp multimodal trajectory â ∈ ℝ^(16×8)&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#CCFBF1;strokeColor=#0D9488;strokeWidth=1.5;dashed=1;dashPattern=6 3;align=left;verticalAlign=top;spacing=10;" vertex="1" parent="1">
+          <mxGeometry x="1058" y="796" width="352" height="224" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== COLUMN 5: LOSSES & HIGH-THROUGHPUT EVAL ==================== -->
+        <mxCell id="grp_out" value="&lt;b&gt;7. Losses, Delta-Joints &amp; Fast Parallel Eval&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#64748B;strokeWidth=1.5;verticalAlign=top;align=left;spacingLeft=10;spacingTop=6;fontSize=13;fontColor=#1E293B;" vertex="1" parent="1">
+          <mxGeometry x="1462" y="96" width="378" height="949" as="geometry" />
+        </mxCell>
+
+        <mxCell id="train_loss" value="&lt;b style=&quot;font-size:13px;color:#9A3412;&quot;&gt;Training Objective (Multi-Timestep K=4)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:11px;color:#7C2D12;&quot;&gt;1. &lt;b&gt;Logit-Normal Timesteps:&lt;/b&gt; τ = σ(N(0,1)) ∈ [1e−3, 0.999]&lt;br&gt;   Target velocity: v* = a* − ε&lt;br&gt;&lt;br&gt;2. &lt;b&gt;Horizon-Weighted Flow Loss:&lt;/b&gt;&lt;br&gt;   L_flow = SmoothL1(v_pred, v*, β=0.1) · w_k&lt;br&gt;   (w_k decays 1.35 → 0.65 favoring replan prefix)&lt;br&gt;&lt;br&gt;3. &lt;b&gt;Velocity Smoothness Loss (λ = 0.2):&lt;/b&gt;&lt;br&gt;   Implied clean chunk: â_τ = x_τ + (1 − τ) v_pred&lt;br&gt;   L_vel = τ · L1( (â_{k+1} − â_k) − (a*_{k+1} − a*_k) )&lt;br&gt;&lt;br&gt;&lt;b&gt;L_total = L_flow + 0.2 · L_vel&lt;/b&gt;&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFEDD5;strokeColor=#EA580C;strokeWidth=1.6;align=left;verticalAlign=top;spacing=10;" vertex="1" parent="1">
+          <mxGeometry x="1482" y="140" width="338" height="310" as="geometry" />
+        </mxCell>
+
+        <mxCell id="delta_recon" value="&lt;b style=&quot;font-size:13px;color:#14532D;&quot;&gt;Residual Delta-Joint Reconstruction&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:11px;color:#166534;&quot;&gt;Unnormalize sampled chunk â ∈ ℝ^(16×8):&lt;br&gt;&lt;br&gt;&lt;b&gt;Arm Joints (dims 0..6):&lt;/b&gt;&lt;br&gt;   q_{t+k} = q_t + unnorm_Δ(Δq_k)&lt;br&gt;   &lt;i&gt;Zero jump at replan boundaries; scales with v_belt!&lt;/i&gt;&lt;br&gt;&lt;br&gt;&lt;b&gt;Gripper (dim 7):&lt;/b&gt;&lt;br&gt;   g_{t+k} = unnorm_g(g_k) ∈ [0, 1] (absolute)&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DCFCE7;strokeColor=#16A34A;strokeWidth=1.8;align=left;verticalAlign=top;spacing=10;" vertex="1" parent="1">
+          <mxGeometry x="1482" y="482" width="338" height="232" as="geometry" />
+        </mxCell>
+
+        <mxCell id="final_exec" value="&lt;b style=&quot;font-size:13px;color:#0F172A;&quot;&gt;✦ Fast Parallel Eval Pipeline (v2.1)&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:10.5px;color:#334155;&quot;&gt;• &lt;b&gt;serve.py Dynamic Async Micro-Batching:&lt;/b&gt;&lt;br&gt;  max_batch=16, wait=3ms → &lt;b&gt;97–103 ms/call&lt;/b&gt; (1.65× faster)&lt;br&gt;• Native &lt;b&gt;exterior_history: [-4]&lt;/b&gt; + GPU batch preprocess&lt;br&gt;• Lazy BERT fallback for unseen prompt phrasings&lt;br&gt;• &lt;b&gt;replan_every = 4 steps (0.20s)&lt;/b&gt; (halves 0.40 m/s drift)&lt;br&gt;• &lt;b&gt;eval_sweep_worker.py:&lt;/b&gt; 5 persistent SAPIEN workers/GPU&lt;br&gt;  (10 total on 2 GPUs) + atomic O_EXCL lock-stealing&lt;br&gt;• Peak ~20.6 GB / 24 GB RAM per shard • 87% GPU util&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E2E8F0;strokeColor=#475569;strokeWidth=1.6;align=left;verticalAlign=top;spacing=10;" vertex="1" parent="1">
+          <mxGeometry x="1482" y="746" width="338" height="274" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== LEGEND BAR ==================== -->
+        <mxCell id="legend_bg" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#CBD5E1;strokeWidth=1;" vertex="1" parent="1">
+          <mxGeometry x="20" y="1065" width="1820" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="leg_title" value="&lt;b&gt;Legend:&lt;/b&gt;" style="text;html=1;align=left;verticalAlign=middle;fontSize=12;fontColor=#334155;" vertex="1" parent="1">
+          <mxGeometry x="35" y="1080" width="60" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="leg_1" value="❄ Frozen Hookless ViT" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E0F2FE;strokeColor=#0284C7;dashed=1;fontSize=11;fontColor=#0C4A6E;" vertex="1" parent="1">
+          <mxGeometry x="102" y="1080" width="150" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="leg_detail" value="✦ v2.1 HighRes CNN" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;strokeWidth=1.6;fontSize=11;fontColor=#1E3A8A;" vertex="1" parent="1">
+          <mxGeometry x="266" y="1080" width="145" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="leg_2" value="Vision &amp; Motion Fusion" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#CCFBF1;strokeColor=#0D9488;fontSize=11;fontColor=#134E4A;" vertex="1" parent="1">
+          <mxGeometry x="425" y="1080" width="155" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="leg_3" value="BERT + Fourier Encoders" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;fontSize=11;fontColor=#78350F;" vertex="1" parent="1">
+          <mxGeometry x="594" y="1080" width="165" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="leg_4" value="Stage A: Context (Once)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E0E7FF;strokeColor=#4F46E5;fontSize=11;fontColor=#1E1B4B;" vertex="1" parent="1">
+          <mxGeometry x="773" y="1080" width="165" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="leg_5" value="Cached KV Bridge" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F3E8FF;strokeColor=#7C3AED;strokeWidth=1.6;fontSize=11;fontColor=#4C1D95;" vertex="1" parent="1">
+          <mxGeometry x="952" y="1080" width="145" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="leg_6" value="Kinematic Lead-Time" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFE4E6;strokeColor=#E11D48;fontSize=11;fontColor=#881337;" vertex="1" parent="1">
+          <mxGeometry x="1111" y="1080" width="150" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="leg_7" value="Stage B: Flow Expert" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DCFCE7;strokeColor=#16A34A;fontSize=11;fontColor=#14532D;" vertex="1" parent="1">
+          <mxGeometry x="1275" y="1080" width="150" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="leg_8" value="Flow + Velocity Losses" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFEDD5;strokeColor=#EA580C;fontSize=11;fontColor=#9A3412;" vertex="1" parent="1">
+          <mxGeometry x="1439" y="1080" width="155" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="leg_9" value="✦ Parallel Eval Server" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E2E8F0;strokeColor=#475569;fontSize=11;fontColor=#0F172A;" vertex="1" parent="1">
+          <mxGeometry x="1608" y="1080" width="155" height="30" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== ARROWS / CONNECTIONS ==================== -->
+        <!-- Cameras -> Frozen I-JEPA-H & HighResDetailBranch -->
+        <mxCell id="e_extprev_enc" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#0284C7;strokeWidth=1.5;endArrow=block;endFill=1;" edge="1" parent="1" source="in_ext_prev" target="enc_ijepa">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_ext_enc" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#0284C7;strokeWidth=1.5;endArrow=block;endFill=1;" edge="1" parent="1" source="in_ext" target="enc_ijepa">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="286" y="245" />
+              <mxPoint x="286" y="171" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_wrist_enc" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#0284C7;strokeWidth=1.5;endArrow=block;endFill=1;" edge="1" parent="1" source="in_wrist" target="enc_ijepa">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="292" y="325" />
+              <mxPoint x="292" y="190" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_aug_detail" value="3 raw views" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#2563EB;strokeWidth=1.8;endArrow=block;endFill=1;fontSize=10;fontColor=#1E40AF;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="in_gpu_aug" target="detail_branch">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- I-JEPA-H -> DynamicLayerFusion -->
+        <mxCell id="e_enc_fuse" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#0D9488;strokeWidth=1.8;endArrow=block;endFill=1;" edge="1" parent="1" source="enc_ijepa" target="dyn_fusion">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- Inputs -> Conditioning Encoders -->
+        <mxCell id="e_p_enc" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#D97706;strokeWidth=1.5;endArrow=block;endFill=1;" edge="1" parent="1" source="in_prompt" target="enc_prompt">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_q_enc" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#D97706;strokeWidth=1.5;endArrow=block;endFill=1;" edge="1" parent="1" source="in_proprio" target="enc_proprio">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_v_enc" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#D97706;strokeWidth=1.5;endArrow=block;endFill=1;" edge="1" parent="1" source="in_speed" target="enc_speed">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- DynamicLayerFusion + HighResDetailBranch -> Motion/Detail Fusion -->
+        <mxCell id="e_fuse_motion" value="ViT ext/wrist/Δ" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#0D9488;strokeWidth=1.6;endArrow=block;endFill=1;fontSize=10;fontColor=#115E59;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="dyn_fusion" target="motion_res">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="626" y="272" />
+              <mxPoint x="626" y="175" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_detail_motion" value="+ Detail_ext, Detail_wrist" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#2563EB;strokeWidth=1.8;endArrow=block;endFill=1;fontSize=10;fontStyle=1;fontColor=#1E40AF;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="detail_branch" target="motion_res">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="633" y="390" />
+              <mxPoint x="633" y="218" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+
+        <!-- Motion Fusion -> Token Seq -->
+        <mxCell id="e_motion_tok" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#0D9488;strokeWidth=1.6;endArrow=block;endFill=1;" edge="1" parent="1" source="motion_res" target="token_seq">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- Conditioning Encoders -> Token Seq & Context AdaLN & Kinematic Box -->
+        <mxCell id="e_cond_tok" value="3 meta tokens + cond" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#D97706;strokeWidth=1.6;endArrow=block;endFill=1;fontSize=10;fontColor=#92400E;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="enc_prompt" target="token_seq">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="630" y="552" />
+              <mxPoint x="630" y="350" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_proprio_ctx" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#D97706;strokeWidth=1.5;endArrow=block;endFill=1;" edge="1" parent="1" source="enc_proprio" target="ctx_block">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="630" y="654" />
+              <mxPoint x="630" y="549" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_speed_kin" value="v_belt" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#E11D48;strokeWidth=1.8;endArrow=block;endFill=1;fontSize=10;fontColor=#9F1239;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="enc_speed" target="kin_box">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="630" y="764" />
+              <mxPoint x="630" y="845" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+
+        <!-- Token Seq -> Context Encoder -> KV Cache -->
+        <mxCell id="e_tok_ctx" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#4F46E5;strokeWidth=1.8;endArrow=block;endFill=1;" edge="1" parent="1" source="token_seq" target="ctx_block">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_ctx_kv" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#7C3AED;strokeWidth=2;endArrow=block;endFill=1;" edge="1" parent="1" source="ctx_block" target="kv_cache">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- KV Cache -> Cross-Attn in Action Expert (HERO CONNECTION!) -->
+        <mxCell id="e_kv_cross" value="Cached (K_ctx, V_ctx)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#7C3AED;strokeWidth=2.6;endArrow=block;endFill=1;fontSize=11;fontStyle=1;fontColor=#5B21B6;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="kv_cache" target="ab_2">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1020" y="685" />
+              <mxPoint x="1020" y="427" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+
+        <!-- Kinematic Box -> Action Expert AdaLN -->
+        <mxCell id="e_kin_act" value="act_cond (B·K, 16, 768)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#E11D48;strokeWidth=2;endArrow=block;endFill=1;fontSize=10;fontStyle=1;fontColor=#9F1239;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="kin_box" target="ab_cond_note">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1026" y="860" />
+              <mxPoint x="1026" y="595" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+
+        <!-- Action Expert Internal Flow -->
+        <mxCell id="e_actin_blk" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#16A34A;strokeWidth=1.8;endArrow=block;endFill=1;" edge="1" parent="1" source="act_in" target="act_block">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_ab1_ab2" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#16A34A;strokeWidth=1.5;endArrow=block;endFill=1;" edge="1" parent="1" source="ab_1" target="ab_2">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_ab2_ab3" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#16A34A;strokeWidth=1.5;endArrow=block;endFill=1;" edge="1" parent="1" source="ab_2" target="ab_3">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_blk_out" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#16A34A;strokeWidth=1.8;endArrow=block;endFill=1;" edge="1" parent="1" source="act_block" target="act_out">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_out_ode" value="Eval: 8× steps" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#0D9488;strokeWidth=1.6;dashed=1;endArrow=block;endFill=1;fontSize=10;fontColor=#0F766E;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="act_out" target="ode_loop">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- Action Out -> Training Loss & ODE -> Delta Reconstruction -> Execution -->
+        <mxCell id="e_out_loss" value="Train: v_pred" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#EA580C;strokeWidth=2;endArrow=block;endFill=1;fontSize=11;fontStyle=1;fontColor=#9A3412;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="act_out" target="train_loss">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1446" y="700" />
+              <mxPoint x="1446" y="295" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_ode_recon" value="Eval: â (16×8)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#16A34A;strokeWidth=2;endArrow=block;endFill=1;fontSize=11;fontStyle=1;fontColor=#14532D;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="ode_loop" target="delta_recon">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1446" y="880" />
+              <mxPoint x="1446" y="598" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_recon_exec" value="q_{t+1..t+16}, g_{t+1..t+16}" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#334155;strokeWidth=1.8;endArrow=block;endFill=1;fontSize=10;fontColor=#1E293B;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="delta_recon" target="final_exec">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

@@ -11,6 +11,8 @@ __pycache__/
 *.pyc
 .pytest_cache/
 tests/
+!FAR/tests/
+!FAR/tests/test_sweep_bench.py
 *.egg-info/
 .venv/
 .DS_Store
@@ -37,6 +39,7 @@ results/
 
 # Shared benchmark assets, retaining recorded cases and simulator fixes.
 /assets/*
+!/assets/kineflow_far_v2.drawio
 !/assets/LIBERO/
 !/assets/RoboTwin2.0/
 /assets/LIBERO/*

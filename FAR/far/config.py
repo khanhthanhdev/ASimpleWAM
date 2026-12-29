@@ -31,10 +31,41 @@ ENCODERS = {
     "FLUX2Klein": "flux2_klein_4b_vae",
 }
 BACKBONES = tuple(ENCODERS)
-BENCHMARKS = ("LIBERO", "RoboTwin2.0")
+BENCHMARKS = ("LIBERO", "RoboTwin2.0", "SWEEP-Bench")
 MODEL = {
     "width": 1280, "mlp_dim": 5120, "depth": 12, "heads": 20, "head_dim": 64,
     "feature_layers": 32, "final_layer_weight": 0.7, "grid_size": 16,
+}
+SWEEP_V2_MODEL = {
+    "arch": "sweep_v2",
+    "feature_dim": 1280,
+    "feature_layers": 32,
+    "final_layer_weight": 0.7,
+    "grid_size": 16,
+    "ctx_width": 1024,
+    "ctx_depth": 4,
+    "ctx_heads": 16,
+    "ctx_mlp_dim": 2752,
+    "act_width": 768,
+    "act_depth": 8,
+    "act_heads": 12,
+    "act_mlp_dim": 2048,
+    "horizon": 16,
+    "action_dim": 8,
+    "state_dim": 8,
+    "num_tasks": 80,
+    "dropout": 0.0,
+    "speed_conditioned": True,
+    "history_frames": 2,
+    "history_stride": 4,
+    "delta_joints": True,
+    "dt": 0.05,
+    "ode_steps": 8,
+    "flow_samples": 4,
+    "vel_loss_weight": 0.2,
+    "prompt_vocab_size": 4096,
+    "detail_branch": True,
+    "text_embed_dim": 768,
 }
 
 
@@ -44,28 +75,47 @@ def load_config(benchmark, backbone, root=ROOT, checkpoint=None):
     if benchmark not in BENCHMARKS or backbone not in BACKBONES:
         raise ValueError(f"Unknown benchmark/backbone combination: {benchmark} / {backbone}")
     resources = resource_root(root)
-    libero = benchmark == "LIBERO"
-    name = "libero" if libero else "robotwin"
     encoder = ENCODERS[backbone]
-    dropout = (0.0 if backbone == "I-JEPA-H" else 0.1 if backbone == "Wan2.2I2V" else 0.05) if libero else 0.0
-    config = {
-        "benchmark": benchmark,
-        "backbone": backbone,
-        "encoder": encoder,
-        "checkpoint": str(root / "ckpts" / benchmark / f"{backbone}.pt"),
-        "encoder_path": str(root / "assets/encoders" / backbone),
-        "maps_directory": str(root / "assets/fixed_maps" / ("ijepa_h" if backbone == "I-JEPA-H" else encoder)),
-        "statistics": str(resources / "configs/stats" / ("libero_far.json" if libero else "robotwin.json")),
-        "cases": str(resources / "assets" / benchmark / "cases" / f"{name}_cases.json.gz"),
-        "replan_steps": 10 if libero else 24,
-        "model": {
-            **MODEL,
-            "horizon": (10 if backbone == "DINOv3-H" else 16) if libero else 32,
-            "action_dim": 7 if libero else 14,
-            "num_tasks": 40 if libero else 50,
-            "dropout": dropout,
-        },
-    }
+    if benchmark == "SWEEP-Bench":
+        config = {
+            "benchmark": benchmark,
+            "backbone": backbone,
+            "encoder": encoder,
+            "checkpoint": str(root / "ckpts" / benchmark / f"{backbone}.pt"),
+            "encoder_path": str(root / "assets/encoders" / backbone),
+            "maps_directory": str(root / "assets/fixed_maps" / ("ijepa_h" if backbone == "I-JEPA-H" else encoder)),
+            "statistics": str(resources / "configs/stats/sweep_bench.json"),
+            "replan_steps": 8,
+            "model": {
+                **MODEL,
+                "horizon": 16,
+                "action_dim": 8,
+                "num_tasks": 80,
+                "dropout": 0.0,
+            },
+        }
+    else:
+        libero = benchmark == "LIBERO"
+        name = "libero" if libero else "robotwin"
+        dropout = (0.0 if backbone == "I-JEPA-H" else 0.1 if backbone == "Wan2.2I2V" else 0.05) if libero else 0.0
+        config = {
+            "benchmark": benchmark,
+            "backbone": backbone,
+            "encoder": encoder,
+            "checkpoint": str(root / "ckpts" / benchmark / f"{backbone}.pt"),
+            "encoder_path": str(root / "assets/encoders" / backbone),
+            "maps_directory": str(root / "assets/fixed_maps" / ("ijepa_h" if backbone == "I-JEPA-H" else encoder)),
+            "statistics": str(resources / "configs/stats" / ("libero_far.json" if libero else "robotwin.json")),
+            "cases": str(resources / "assets" / benchmark / "cases" / f"{name}_cases.json.gz"),
+            "replan_steps": 10 if libero else 24,
+            "model": {
+                **MODEL,
+                "horizon": (10 if backbone == "DINOv3-H" else 16) if libero else 32,
+                "action_dim": 7 if libero else 14,
+                "num_tasks": 40 if libero else 50,
+                "dropout": dropout,
+            },
+        }
     if backbone in ("Wan2.2I2V", "MiniMaxH3FL2VA"):
         config["single_frame_conv2d"] = True
     if checkpoint is not None:
