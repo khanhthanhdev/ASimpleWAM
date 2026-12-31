@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 #SBATCH --job-name=far-sweep80-v3
-#SBATCH --output=/home/25thanh.tk/code/ASimpleWAM/FAR/outputs/slurm/%x_%j.out
-#SBATCH --gres=gpu:2
+#SBATCH --partition=gpu
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --gres=gpu:a5000:2
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=44G
-#SBATCH --time=72:00:00
+#SBATCH --time=3-00:00:00
 #SBATCH --requeue
+#SBATCH --output=/home/25thanh.tk/code/ASimpleWAM/FAR/outputs/slurm/%x_%j.out
 
 set -euo pipefail
 mkdir -p /home/25thanh.tk/code/ASimpleWAM/FAR/outputs/slurm
