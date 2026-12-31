@@ -23,12 +23,20 @@ def resource_root(root=ROOT):
 RESOURCE_ROOT = resource_root()
 ENCODERS = {
     "I-JEPA-H": "ijepa_h_control",
+    "V-JEPA2-L": "vjepa2_l",
     "V-JEPA2-H": "vjepa2_h",
     "DINOv3-H": "dinov3_h",
     "DINOv3-7B": "dinov3_7b",
     "Wan2.2I2V": "wan2_2_5b_i2v_vae",
     "MiniMaxH3FL2VA": "minimax_h3_base_i2v_vae",
     "FLUX2Klein": "flux2_klein_4b_vae",
+}
+VIDEO_BACKBONES = ("V-JEPA2-L", "V-JEPA2-H")
+BACKBONE_SPECS = {
+    "I-JEPA-H": {"feature_dim": 1280, "feature_layers": 32, "image_size": 224, "grid_size": 16, "native_video": False},
+    "V-JEPA2-L": {"feature_dim": 1024, "feature_layers": 24, "image_size": 256, "grid_size": 16, "native_video": True},
+    "V-JEPA2-H": {"feature_dim": 1280, "feature_layers": 32, "image_size": 256, "grid_size": 16, "native_video": True},
+    "DINOv3-H": {"feature_dim": 1280, "feature_layers": 32, "image_size": 256, "grid_size": 16, "native_video": False},
 }
 BACKBONES = tuple(ENCODERS)
 BENCHMARKS = ("LIBERO", "RoboTwin2.0", "SWEEP-Bench")
@@ -65,6 +73,37 @@ SWEEP_V2_MODEL = {
     "vel_loss_weight": 0.2,
     "prompt_vocab_size": 4096,
     "detail_branch": True,
+    "text_embed_dim": 768,
+}
+SWEEP_V3_MODEL = {
+    "arch": "sweep_v3",
+    "feature_dim": 1024,
+    "feature_layers": 24,
+    "final_layer_weight": 0.7,
+    "image_size": 256,
+    "grid_size": 16,
+    "native_video": True,
+    "ctx_width": 768,
+    "ctx_depth": 4,
+    "ctx_heads": 12,
+    "ctx_mlp_dim": 2048,
+    "act_width": 768,
+    "act_depth": 6,
+    "act_heads": 12,
+    "act_mlp_dim": 2048,
+    "horizon": 16,
+    "action_dim": 8,
+    "state_dim": 8,
+    "num_tasks": 80,
+    "dropout": 0.05,
+    "speed_conditioned": True,
+    "history_frames": 2,
+    "history_stride": 4,
+    "delta_joints": True,
+    "dt": 0.05,
+    "ode_steps": 8,
+    "flow_samples": 4,
+    "vel_loss_weight": 0.2,
     "text_embed_dim": 768,
 }
 

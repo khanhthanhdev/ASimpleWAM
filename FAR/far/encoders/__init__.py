@@ -20,6 +20,7 @@ from .alignment import Canonicalizer
 
 TAP_CHANNELS = {
     "ijepa_h_control": [1280] * 32,
+    "vjepa2_l": [1024] * 24,
     "vjepa2_h": [1280] * 32,
     "dinov3_h": [1280] * 32,
     "dinov3_7b": [4096] * 40,
@@ -139,19 +140,19 @@ class FrozenEncoder(nn.Module):
                 f"Run: python scripts/download_assets.py --backbone {config['backbone']}"
             )
         channels = TAP_CHANNELS[name]
-        self.canonicalizer = Canonicalizer(channels, config["maps_directory"])
+        self.canonicalizer = None if name == "vjepa2_l" else Canonicalizer(channels, config["maps_directory"])
         self._captured = None
         self.strip_tokens = 0
-        if name in {"ijepa_h_control", "vjepa2_h", "dinov3_h", "dinov3_7b"}:
+        if name in {"ijepa_h_control", "vjepa2_l", "vjepa2_h", "dinov3_h", "dinov3_7b"}:
             from transformers import IJepaModel, VJEPA2Model, DINOv3ViTModel
             cls = IJepaModel if name == "ijepa_h_control" else (
-                VJEPA2Model if name == "vjepa2_h" else DINOv3ViTModel)
+                VJEPA2Model if name in {"vjepa2_l", "vjepa2_h"} else DINOv3ViTModel)
             model, loading = cls.from_pretrained(
                 str(path), local_files_only=True, torch_dtype=torch.bfloat16,
                 attn_implementation="sdpa", output_loading_info=True)
             if any(loading.get(key) for key in ("missing_keys", "unexpected_keys", "mismatched_keys", "error_msgs")):
                 raise ValueError("Strict pretrained ViT loading failed: " + str(loading))
-            if name == "vjepa2_h":
+            if name in {"vjepa2_l", "vjepa2_h"}:
                 self.backbone = model.encoder
                 taps = self.backbone.layer
                 del model.predictor
@@ -175,7 +176,9 @@ class FrozenEncoder(nn.Module):
             self.backbone = cls(path).float()
             taps = self.backbone.taps()
         self._hookless_ijepa = name == "ijepa_h_control"
-        if not self._hookless_ijepa:
+        self._hookless_vjepa2 = name in {"vjepa2_l", "vjepa2_h"}
+        self.native_video = self._hookless_vjepa2
+        if not (self._hookless_ijepa or self._hookless_vjepa2):
             for index, layer in enumerate(taps):
                 layer.register_forward_hook(self._hook(index))
         self.register_buffer("imagenet_mean", torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1))
@@ -210,6 +213,32 @@ class FrozenEncoder(nn.Module):
             captured = []
             for idx, layer in enumerate(layers):
                 out = layer(hidden)
+                hidden = out[0] if isinstance(out, tuple) else out
+                if idx + 1 < len(layers):
+                    captured.append(hidden.to(torch.bfloat16))
+            captured.append(self.backbone.layernorm(hidden).to(torch.bfloat16))
+            return tuple(captured)
+        if self._hookless_vjepa2:
+            # Hook-free native video fast path for V-JEPA 2 (L & H):
+            # Accepts either 4D static images (B, 3, H, W) or 5D real video clips (B, T, 3, H, W) in [-1, 1].
+            if current.ndim == 5:
+                bsz, num_frames, ch, h, w = current.shape
+                flat = current.reshape(bsz * num_frames, ch, h, w).float()
+                if (h, w) != (256, 256):
+                    flat = F.interpolate(flat, (256, 256), mode="bilinear", align_corners=False, antialias=True)
+                flat = (flat.add(1.0).mul(0.5) - self.imagenet_mean) / self.imagenet_std
+                video = flat.to(torch.bfloat16).reshape(bsz, num_frames, ch, 256, 256)
+            else:
+                img = current.float()
+                if img.shape[-2:] != (256, 256):
+                    img = F.interpolate(img, (256, 256), mode="bilinear", align_corners=False, antialias=True)
+                img = (img.add(1.0).mul(0.5) - self.imagenet_mean) / self.imagenet_std
+                video = img.to(torch.bfloat16).unsqueeze(1).expand(-1, 2, -1, -1, -1)
+            hidden = self.backbone.embeddings(video)
+            layers = self.backbone.layer
+            captured = []
+            for idx, layer in enumerate(layers):
+                out = layer(hidden, None, None, False)
                 hidden = out[0] if isinstance(out, tuple) else out
                 if idx + 1 < len(layers):
                     captured.append(hidden.to(torch.bfloat16))

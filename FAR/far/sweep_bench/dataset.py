@@ -339,6 +339,7 @@ class SweepBenchDataset(Dataset):
         use_state: bool = False,
         dual_view: bool = False,
         raw_views: bool = False,
+        image_size: int = 224,
         history_frames: int = 1,
         history_stride: int = 4,
         history_drop_prob: float = 0.0,
@@ -352,6 +353,7 @@ class SweepBenchDataset(Dataset):
         self.horizon = int(horizon)
         self.dual_view = bool(dual_view)
         self.raw_views = bool(raw_views)
+        self.image_size = int(image_size)
         self.history_frames = int(history_frames)
         self.history_stride = int(history_stride)
         self.history_drop_prob = float(history_drop_prob)
@@ -610,7 +612,9 @@ class SweepBenchDataset(Dataset):
                 # Ship compact uint8 views over PCIe and run fused bilinear + normalize on GPU.
                 sample["views_u8"] = torch.stack(cam_list, dim=0)
             else:
-                sample["views"] = preprocess_views([c.unsqueeze(0) for c in cam_list])[0]
+                sample["views"] = preprocess_views(
+                    [c.unsqueeze(0) for c in cam_list], size=(self.image_size, self.image_size)
+                )[0]
         else:
             sample["images"] = preprocess((ext_t.unsqueeze(0), wrist_t.unsqueeze(0)), "SWEEP-Bench")[0]
 

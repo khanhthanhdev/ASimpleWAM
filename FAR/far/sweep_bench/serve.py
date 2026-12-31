@@ -33,6 +33,7 @@ from far.model import FAR
 from far.policy import autocast, load_head
 from far.preprocessing import observation_images, preprocess_views_batch_gpu
 from far.sweep_v2 import KineFlowFAR, MAX_PROMPT_TOKENS, PROMPT_VOCAB_SIZE, tokenize_prompt
+from far.sweep_v3 import KineFlowFARv3
 from . import EXPECTED_SCHEMA, encode_belt_speed
 from .normalizer import SweepNormalizer
 
@@ -112,7 +113,8 @@ class FARCheckpointPolicy:
 
         model_cfg = self.config["model"]
         self.arch: str = str(model_cfg.get("arch", "legacy"))
-        if self.arch == "sweep_v2":
+        self.is_kineflow: bool = self.arch in ("sweep_v2", "sweep_v3")
+        if self.is_kineflow:
             torch.backends.cuda.matmul.allow_tf32 = True
             torch.backends.cudnn.allow_tf32 = True
             torch.backends.cudnn.benchmark = True
@@ -129,8 +131,9 @@ class FARCheckpointPolicy:
         self.state_normalizer = SweepNormalizer(state_stats) if state_stats else None
         self.task_to_id: dict[str, int] = dict(self.sweep_meta["task_registry"])
         self.bench_schema: str = str(self.sweep_meta.get("bench_schema", EXPECTED_SCHEMA))
-        self.replan_steps: int = int(self.config.get("replan_steps", 4 if self.arch == "sweep_v2" else 8))
+        self.replan_steps: int = int(self.config.get("replan_steps", 4 if self.is_kineflow else 8))
         self.horizon: int = int(model_cfg["horizon"])
+        self.image_size: int = int(model_cfg.get("image_size", 224))
         self.delta_joints: bool = bool(model_cfg.get("delta_joints", False))
         self.history_frames: int = int(model_cfg.get("history_frames", 1))
         self.history_stride: int = int(model_cfg.get("history_stride", 4))
@@ -141,7 +144,7 @@ class FARCheckpointPolicy:
         self._lazy_bert: tuple[Any, Any] | None = None
         self.speed_conditioned: bool = (
             bool(model_cfg.get("speed_conditioned", True))
-            if self.arch == "sweep_v2"
+            if self.is_kineflow
             else (self.state_normalizer is not None)
         )
         env_steps = os.environ.get("FAR_ODE_STEPS")
@@ -152,13 +155,16 @@ class FARCheckpointPolicy:
         self._batch_generator.manual_seed(93001)
 
         encoder = FrozenEncoder(self.config)
-        self.model = (
-            KineFlowFAR(encoder, model_cfg) if self.arch == "sweep_v2" else FAR(encoder, model_cfg)
-        )
+        if self.arch == "sweep_v3":
+            self.model = KineFlowFARv3(encoder, model_cfg)
+        elif self.arch == "sweep_v2":
+            self.model = KineFlowFAR(encoder, model_cfg)
+        else:
+            self.model = FAR(encoder, model_cfg)
         load_head(self.model.head, ckpt_path)
         self.model.to(self.device).eval().requires_grad_(False)
         if compile_model and self.device.type == "cuda":
-            if getattr(self.model.encoder, "_hookless_ijepa", False):
+            if getattr(self.model.encoder, "_hookless_ijepa", False) or getattr(self.model.encoder, "_hookless_vjepa2", False):
                 self.model.encoder.compile(dynamic=True)
             self.model.head.compile(dynamic=True)
 
@@ -173,7 +179,7 @@ class FARCheckpointPolicy:
             "action_space": "joint_position",
             "speed_conditioned": self.speed_conditioned,
         }
-        if self.arch == "sweep_v2" and self.history_frames >= 2:
+        if self.is_kineflow and self.history_frames >= 2:
             # Native OpenPiDroidPolicy / FARPolicy protocol: client buffers exact ext_{t-stride} and clears on reset().
             meta["exterior_history"] = [-self.history_stride]
         return meta
@@ -300,17 +306,18 @@ class FARCheckpointPolicy:
         prepared = [self._prepare_v2_item(obs, conn) for obs, conn in batch_items]
         bsz = len(prepared)
 
-        # If all items share identical H,W (always true in SWEEP-Bench 224x224), stack into one batched GPU transfer.
+        # If all items share identical H,W (always true in SWEEP-Bench), stack into one batched GPU transfer.
+        target_size = (self.image_size, self.image_size)
         shapes = {p[0].shape for p in prepared}
         if len(shapes) == 1:
             views_np = np.ascontiguousarray(np.stack([p[0] for p in prepared], axis=0))  # (B, V, H, W, 3)
             views_u8 = torch.from_numpy(views_np).permute(0, 1, 4, 2, 3).to(self.device, non_blocking=True)
-            views = preprocess_views_batch_gpu(views_u8)
+            views = preprocess_views_batch_gpu(views_u8, size=target_size)
         else:
             parts = []
             for p in prepared:
                 v_u8 = torch.from_numpy(np.array(p[0], dtype=np.uint8, copy=True)).permute(0, 3, 1, 2).unsqueeze(0).to(self.device)
-                parts.append(preprocess_views_batch_gpu(v_u8))
+                parts.append(preprocess_views_batch_gpu(v_u8, size=target_size))
             views = torch.cat(parts, dim=0)
 
         task_id = torch.tensor([p[1] for p in prepared], dtype=torch.long, device=self.device)
@@ -363,13 +370,13 @@ class FARCheckpointPolicy:
 
     @torch.inference_mode()
     def infer_batch(self, batch_items: list[tuple[dict[str, Any], _ConnState | None]]) -> list[dict[str, np.ndarray]]:
-        if self.arch == "sweep_v2":
+        if self.is_kineflow:
             return self.infer_batch_v2(batch_items)
         return [self.infer(obs, conn=conn) for obs, conn in batch_items]
 
     @torch.inference_mode()
     def infer(self, obs: dict[str, Any], conn: _ConnState | None = None) -> dict[str, np.ndarray]:
-        if self.arch == "sweep_v2":
+        if self.is_kineflow:
             return self.infer_batch_v2([(obs, conn)])[0]
         ext = obs.get("observation/exterior_image_1_left")
         wrist = obs.get("observation/wrist_image_left")

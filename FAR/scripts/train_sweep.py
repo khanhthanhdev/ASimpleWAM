@@ -22,7 +22,7 @@ from torch import distributed as dist
 from torch.nn.parallel import DistributedDataParallel
 from torch.utils.data import DataLoader, DistributedSampler, Sampler
 
-from far.config import BACKBONES, SWEEP_V2_MODEL, load_config, load_training_config
+from far.config import BACKBONE_SPECS, BACKBONES, SWEEP_V2_MODEL, SWEEP_V3_MODEL, load_config, load_training_config
 from far.encoders import FrozenEncoder
 from far.model import FAR, masked_l1
 from far.policy import autocast
@@ -30,6 +30,7 @@ from far.preprocessing import augment_views_gpu, preprocess_views_batch_gpu
 from far.sweep_bench import EXPECTED_SCHEMA
 from far.sweep_bench.dataset import SweepBenchDataset
 from far.sweep_v2 import KineFlowFAR, encode_prompts_bert
+from far.sweep_v3 import KineFlowFARv3
 from far.training import run_on_primary
 from far.utils import write_json
 
@@ -46,19 +47,21 @@ class _CUDAPrefetcher:
         loader: DataLoader,
         device: torch.device,
         *,
+        image_size: int = 224,
         aug_shift: int = 0,
         aug_jitter: float = 0.0,
     ) -> None:
         self.loader = loader
         self.device = device
         self.use_stream = device.type == "cuda"
+        self.image_size = (int(image_size), int(image_size))
         self.aug_shift = int(aug_shift)
         self.aug_jitter = float(aug_jitter)
 
     def _to_device(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         gpu_batch = {k: v.to(self.device, non_blocking=True) for k, v in batch.items()}
         if "views_u8" in gpu_batch:
-            gpu_batch["views"] = preprocess_views_batch_gpu(gpu_batch.pop("views_u8"))
+            gpu_batch["views"] = preprocess_views_batch_gpu(gpu_batch.pop("views_u8"), size=self.image_size)
         if "views" in gpu_batch and (self.aug_shift > 0 or self.aug_jitter > 0.0):
             gpu_batch["views"] = augment_views_gpu(
                 gpu_batch["views"],
@@ -143,7 +146,7 @@ def load_init(head: torch.nn.Module, path: Path) -> None:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Train FAR on SWEEP-Bench LeRobot datasets.")
-    parser.add_argument("--arch", choices=("legacy", "sweep_v2"), default="legacy")
+    parser.add_argument("--arch", choices=("legacy", "sweep_v2", "sweep_v3"), default="legacy")
     parser.add_argument("--backbone", choices=BACKBONES, required=True)
     parser.add_argument("--data", type=Path, nargs="+", required=True, help="One or more LeRobot dataset roots.")
     parser.add_argument("--output", type=Path, required=True)
@@ -186,7 +189,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--lr", type=float)
     parser.add_argument("--horizon", type=int)
     parser.add_argument("--replan-steps", type=int)
-    parser.add_argument("--weight-decay", type=float, default=0.01)
+    parser.add_argument("--weight-decay", type=float)
+    parser.add_argument("--dropout", type=float)
     parser.add_argument("--warmup-steps", type=int)
     parser.add_argument("--ema", type=float, default=0.999)
     parser.add_argument("--clip-grad", type=float, default=1.0)
@@ -201,20 +205,26 @@ def parse_args() -> argparse.Namespace:
 
     defaults = load_training_config("SWEEP-Bench")
     is_v2 = args.arch == "sweep_v2"
-    if is_v2:
+    is_v3 = args.arch == "sweep_v3"
+    is_kineflow = is_v2 or is_v3
+    if is_kineflow:
         args.use_state = True
-    args.speed_conditioned = (not args.no_speed) if is_v2 else bool(args.use_state)
-    args.history_frames = (2 if is_v2 else 1) if args.history_frames is None else args.history_frames
-    args.delta_joints = (not args.no_delta_joints) if is_v2 else False
+    args.speed_conditioned = (not args.no_speed) if is_kineflow else bool(args.use_state)
+    args.history_frames = (2 if is_kineflow else 1) if args.history_frames is None else args.history_frames
+    args.delta_joints = (not args.no_delta_joints) if is_kineflow else False
     args.detail_branch = (not args.no_detail_branch) if is_v2 else False
-    args.aug_shift = (6 if is_v2 else 0) if args.aug_shift is None else args.aug_shift
-    args.aug_jitter = (0.15 if is_v2 else 0.0) if args.aug_jitter is None else args.aug_jitter
-    args.use_text_encoder = bool(is_v2 and args.text_encoder and args.text_encoder.lower() != "none")
-    args.epochs = defaults["epochs"] if args.epochs is None else args.epochs
-    args.lr = (1e-4 if is_v2 else defaults["lr"]) if args.lr is None else args.lr
-    args.warmup_steps = (500 if is_v2 else 100) if args.warmup_steps is None else args.warmup_steps
+    if args.aug_shift is None:
+        args.aug_shift = 6 if is_v2 else 0  # v3 disables spatial shifts to preserve 3D camera calibration.
+    if args.aug_jitter is None:
+        args.aug_jitter = 0.15 if is_v2 else (0.08 if is_v3 else 0.0)
+    args.dropout = (0.05 if is_v3 else 0.0) if args.dropout is None else args.dropout
+    args.weight_decay = (0.05 if is_v3 else 0.01) if args.weight_decay is None else args.weight_decay
+    args.use_text_encoder = bool(is_kineflow and args.text_encoder and args.text_encoder.lower() != "none")
+    args.epochs = (8 if is_v3 else defaults["epochs"]) if args.epochs is None else args.epochs
+    args.lr = (1e-4 if is_kineflow else defaults["lr"]) if args.lr is None else args.lr
+    args.warmup_steps = (500 if is_kineflow else 100) if args.warmup_steps is None else args.warmup_steps
     args.horizon = defaults["horizon"] if args.horizon is None else args.horizon
-    args.replan_steps = (4 if is_v2 else 8) if args.replan_steps is None else args.replan_steps
+    args.replan_steps = (4 if is_kineflow else 8) if args.replan_steps is None else args.replan_steps
 
     world = int(os.environ.get("WORLD_SIZE", 1))
     microbatch = args.batch_size * world
@@ -255,10 +265,16 @@ def save_resume(head: torch.nn.Module, ema: torch.nn.Module, optimizer: torch.op
 
 def train(args: argparse.Namespace, device: torch.device, rank: int, world: int) -> None:
     is_v2 = args.arch == "sweep_v2"
+    is_v3 = args.arch == "sweep_v3"
+    is_kineflow = is_v2 or is_v3
+    bb_spec = BACKBONE_SPECS.get(
+        args.backbone, {"feature_dim": 1280, "feature_layers": 32, "image_size": 224, "grid_size": 16, "native_video": False}
+    )
+    image_size = int(bb_spec["image_size"]) if is_v3 else 224
     random.seed(args.seed)
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
-    if is_v2:
+    if is_kineflow:
         # Ampere/Ada TF32 + cuDNN autotuner give 2-4x faster FP32 projections and LayerNorm/SDPA paths.
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
@@ -281,32 +297,58 @@ def train(args: argparse.Namespace, device: torch.device, rank: int, world: int)
         task_registry=init_task_registry,
         max_episodes=args.max_episodes,
         use_state=args.use_state,
-        dual_view=is_v2,
-        raw_views=(is_v2 and device.type == "cuda"),
-        history_frames=args.history_frames if is_v2 else 1,
+        dual_view=is_kineflow,
+        raw_views=(is_kineflow and device.type == "cuda"),
+        image_size=image_size,
+        history_frames=args.history_frames if is_kineflow else 1,
         history_stride=args.history_stride,
-        history_drop_prob=args.history_drop_prob if is_v2 else 0.0,
+        history_drop_prob=args.history_drop_prob if is_kineflow else 0.0,
         delta_joints=args.delta_joints,
-        separate_speed=is_v2,
-        include_prompt_tokens=is_v2,
+        separate_speed=is_kineflow,
+        include_prompt_tokens=is_kineflow,
         speed_conditioned=args.speed_conditioned,
     )
 
     bert_bundle = None
     text_embed_dim = 0
-    if is_v2 and args.use_text_encoder:
+    if is_kineflow and args.use_text_encoder:
         ordered_prompts = [p for p, _ in sorted(dataset.task_registry.items(), key=lambda kv: kv[1])]
         bert_bundle = encode_prompts_bert(ordered_prompts, model_name=args.text_encoder, local_files_only=True)
         text_embed_dim = int(bert_bundle[0].shape[-1])
 
-    config = load_config("SWEEP-Bench", args.backbone, checkpoint=(args.init if not is_v2 else None))
-    if is_v2:
+    config = load_config("SWEEP-Bench", args.backbone, checkpoint=(args.init if not is_kineflow else None))
+    if is_v3:
         model_cfg = {
-            **SWEEP_V2_MODEL,
+            **SWEEP_V3_MODEL,
+            "feature_dim": int(bb_spec["feature_dim"]),
+            "feature_layers": int(bb_spec["feature_layers"]),
+            "image_size": image_size,
+            "grid_size": int(bb_spec["grid_size"]),
+            "native_video": bool(bb_spec["native_video"]),
             "horizon": args.horizon,
             "action_dim": dataset.action_dim,
             "state_dim": dataset.state_normalizer.action_dim,
             "num_tasks": len(dataset.task_registry),
+            "dropout": args.dropout,
+            "speed_conditioned": args.speed_conditioned,
+            "history_frames": args.history_frames,
+            "history_stride": args.history_stride,
+            "delta_joints": args.delta_joints,
+            "ode_steps": args.ode_steps,
+            "flow_samples": args.flow_samples,
+            "vel_loss_weight": args.vel_loss_weight,
+            "text_embed_dim": text_embed_dim,
+        }
+    elif is_v2:
+        model_cfg = {
+            **SWEEP_V2_MODEL,
+            "feature_dim": int(bb_spec["feature_dim"]),
+            "feature_layers": int(bb_spec["feature_layers"]),
+            "horizon": args.horizon,
+            "action_dim": dataset.action_dim,
+            "state_dim": dataset.state_normalizer.action_dim,
+            "num_tasks": len(dataset.task_registry),
+            "dropout": args.dropout,
             "speed_conditioned": args.speed_conditioned,
             "history_frames": args.history_frames,
             "history_stride": args.history_stride,
@@ -345,7 +387,7 @@ def train(args: argparse.Namespace, device: torch.device, rank: int, world: int)
     }
     if args.init is not None:
         sweep_meta["init"] = str(args.init.resolve())
-    if is_v2 and args.use_text_encoder:
+    if is_kineflow and args.use_text_encoder:
         sweep_meta["text_encoder"] = args.text_encoder
     if args.use_state:
         sweep_meta["state_normalization"] = dataset.state_normalizer.artifact
@@ -362,13 +404,18 @@ def train(args: argparse.Namespace, device: torch.device, rank: int, world: int)
     run_on_primary(prepare_output, rank, world, device)
 
     encoder = FrozenEncoder(config)
-    model: torch.nn.Module = KineFlowFAR(encoder, config["model"]) if is_v2 else FAR(encoder, config["model"])
-    if is_v2 and bert_bundle is not None:
+    if is_v3:
+        model: torch.nn.Module = KineFlowFARv3(encoder, config["model"])
+    elif is_v2:
+        model = KineFlowFAR(encoder, config["model"])
+    else:
+        model = FAR(encoder, config["model"])
+    if is_kineflow and bert_bundle is not None:
         model.head.prompt_encoder.set_text_embeddings(*bert_bundle)
     if args.init and not args.resume:
         load_init(model.head, args.init)
     model.to(device).train()
-    if is_v2:
+    if is_kineflow:
         model.head.gradient_checkpointing = args.gradient_checkpointing
     else:
         model.head.predictor.transformer.gradient_checkpointing = args.gradient_checkpointing
@@ -376,7 +423,7 @@ def train(args: argparse.Namespace, device: torch.device, rank: int, world: int)
     if device.type == "cuda":
         model.head.compile()
 
-    if is_v2:
+    if is_kineflow:
         groups, scales = [{"params": list(model.head.parameters())}], [1.0]
     else:
         branch, rest = [], []
@@ -400,10 +447,10 @@ def train(args: argparse.Namespace, device: torch.device, rank: int, world: int)
         "num_workers": args.workers,
         "pin_memory": device.type == "cuda",
         "persistent_workers": args.workers > 0,
-        "drop_last": is_v2,  # Static batch shape avoids torch.compile recompilation on the final partial batch.
+        "drop_last": is_kineflow,  # Static batch shape avoids torch.compile recompilation on the final partial batch.
     }
     if args.workers > 0:
-        loader_kwargs["prefetch_factor"] = 4 if is_v2 else 2
+        loader_kwargs["prefetch_factor"] = 4 if is_kineflow else 2
     loader = DataLoader(dataset, **loader_kwargs)
     network = (
         DistributedDataParallel(
@@ -415,7 +462,7 @@ def train(args: argparse.Namespace, device: torch.device, rank: int, world: int)
         if world > 1
         else model
     )
-    effective_samples = len(loader) * args.batch_size if is_v2 else len(sampler)
+    effective_samples = len(loader) * args.batch_size if is_kineflow else len(sampler)
     total_updates = math.ceil(len(loader) / args.accumulate) * args.epochs
 
     # Everything that fixes the architecture, data order, and learning rate schedule.
@@ -431,6 +478,7 @@ def train(args: argparse.Namespace, device: torch.device, rank: int, world: int)
         "text_embed_dim": text_embed_dim,
         "aug_shift": args.aug_shift,
         "aug_jitter": args.aug_jitter,
+        "dropout": args.dropout,
         "balance_speed": args.balance_speed,
         "speed_balance_power": args.speed_balance_power,
         "norm_mode": args.norm_mode,
@@ -464,11 +512,13 @@ def train(args: argparse.Namespace, device: torch.device, rank: int, world: int)
 
     if rank == 0:
         n_params = sum(p.numel() for p in model.head.parameters())
-        print(json.dumps({"arch": args.arch, "head_params_m": round(n_params / 1e6, 2),
+        print(json.dumps({"arch": args.arch, "backbone": args.backbone, "head_params_m": round(n_params / 1e6, 2),
+                          "image_size": image_size, "native_video": bool(model_cfg.get("native_video", False)),
                           "tasks": len(dataset.task_registry), "frames": len(dataset),
                           "balance_speed": args.balance_speed, "speed_balance_power": args.speed_balance_power,
                           "delta_joints": args.delta_joints, "detail_branch": args.detail_branch,
-                          "text_embed_dim": text_embed_dim, "aug_shift": args.aug_shift, "aug_jitter": args.aug_jitter,
+                          "text_embed_dim": text_embed_dim, "dropout": args.dropout, "weight_decay": args.weight_decay,
+                          "aug_shift": args.aug_shift, "aug_jitter": args.aug_jitter,
                           "history_frames": args.history_frames, "replan_steps": args.replan_steps}), flush=True)
 
     lr = args.lr
@@ -477,7 +527,9 @@ def train(args: argparse.Namespace, device: torch.device, rank: int, world: int)
         optimizer.zero_grad(set_to_none=True)
         running = torch.zeros(2, device=device)
         logged, logged_at = running.clone(), time.monotonic()
-        prefetcher = _CUDAPrefetcher(loader, device, aug_shift=args.aug_shift, aug_jitter=args.aug_jitter)
+        prefetcher = _CUDAPrefetcher(
+            loader, device, image_size=image_size, aug_shift=args.aug_shift, aug_jitter=args.aug_jitter
+        )
         for batch_index, batch in enumerate(prefetcher):
             bsz = len(batch["task_id"])
             group_start = (batch_index // args.accumulate) * args.accumulate
@@ -485,7 +537,7 @@ def train(args: argparse.Namespace, device: torch.device, rank: int, world: int)
             update = (batch_index + 1) % args.accumulate == 0 or batch_index + 1 == len(loader)
             sync = network.no_sync() if world > 1 and not update else nullcontext()
             with sync, autocast(device):
-                if is_v2:
+                if is_kineflow:
                     loss = network(
                         batch["views"],
                         batch["task_id"],

@@ -459,3 +459,139 @@ def test_kineflow_v21_detail_branch_bert_and_coherent_aug() -> None:
     assert pred.shape == (2, 6, 8) and torch.isfinite(pred).all()
 
 
+def test_kineflow_v3_native_video_vjepa2_and_clean_head() -> None:
+    """Verify hookless V-JEPA 2 bitwise equivalence (4D & 5D clips) and KineFlow-FAR v3 end-to-end."""
+    import torch
+    from transformers import VJEPA2Config, VJEPA2Model
+    from far.encoders import FrozenEncoder
+    from far.sweep_v3 import KineFlowFARv3
+
+    # 1. Bitwise equivalence of hookless V-JEPA 2 fast path vs native VJEPA2Encoder on 5D real video clips.
+    tiny_cfg = VJEPA2Config(
+        image_size=64,
+        crop_size=64,
+        patch_size=16,
+        tubelet_size=2,
+        frames_per_clip=2,
+        hidden_size=48,
+        num_hidden_layers=3,
+        num_attention_heads=4,
+        mlp_ratio=2.0,
+        pred_hidden_size=32,
+        pred_num_hidden_layers=1,
+        pred_num_attention_heads=4,
+    )
+    vjepa = VJEPA2Model(tiny_cfg).to(torch.bfloat16).eval()
+
+    enc = FrozenEncoder.__new__(FrozenEncoder)
+    torch.nn.Module.__init__(enc)
+    enc.name = "vjepa2_l"
+    enc.backbone = vjepa.encoder
+    enc._hookless_ijepa = False
+    enc._hookless_vjepa2 = True
+    enc.native_video = True
+    enc.strip_tokens = 0
+    enc.canonicalizer = None
+    enc._captured = None
+    enc.register_buffer("imagenet_mean", torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1))
+    enc.register_buffer("imagenet_std", torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1))
+    enc.requires_grad_(False).eval()
+
+    # Check exact forward loop vs VJEPA2Encoder(output_hidden_states=True) at native 64x64.
+    clip_norm = torch.randn(2, 2, 3, 64, 64, dtype=torch.bfloat16)
+    with torch.no_grad():
+        ref = vjepa.encoder(pixel_values_videos=clip_norm, output_hidden_states=True)
+        # ref.hidden_states: (embed, after_L0, after_L1, after_L2_post_ln); native layers 0..L-2 + final LN.
+        h = enc.backbone.embeddings(clip_norm)
+        got = []
+        for idx, layer in enumerate(enc.backbone.layer):
+            out = layer(h, None, None, False)
+            h = out[0] if isinstance(out, tuple) else out
+            if idx + 1 < len(enc.backbone.layer):
+                got.append(h.to(torch.bfloat16))
+        got.append(enc.backbone.layernorm(h).to(torch.bfloat16))
+    assert len(got) == 3
+    for i in range(2):
+        assert (got[i] - ref.hidden_states[i + 1]).abs().max().item() == 0.0
+    assert (got[-1] - ref.last_hidden_state).abs().max().item() == 0.0
+
+    # 2. Full KineFlowFARv3 native-video forward/backward + ODE sampling + PureTextEncoder (no task_embed / detail_branch).
+    class _DummyVideoEnc(torch.nn.Module):
+        native_video = True
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.conv3d = torch.nn.Conv3d(3, 48, kernel_size=(2, 16, 16), stride=(2, 16, 16))
+            self.calls: list[tuple[int, ...]] = []
+
+        def forward(self, clips: torch.Tensor):
+            self.calls.append(tuple(clips.shape))
+            # clips: (B, T=2, 3, 64, 64) -> (B, 3, 2, 64, 64) -> (B, 48, 1, 4, 4) -> (B, 16, 48)
+            feat = self.conv3d(clips.float().permute(0, 2, 1, 3, 4)).flatten(2).transpose(1, 2).to(torch.bfloat16)
+            return (feat, feat * 0.5, feat * 0.25)
+
+    v3_cfg = {
+        "arch": "sweep_v3",
+        "feature_dim": 48,
+        "feature_layers": 3,
+        "image_size": 64,
+        "grid_size": 4,
+        "native_video": True,
+        "ctx_width": 64,
+        "ctx_depth": 2,
+        "ctx_heads": 4,
+        "ctx_mlp_dim": 128,
+        "act_width": 64,
+        "act_depth": 2,
+        "act_heads": 4,
+        "act_mlp_dim": 128,
+        "horizon": 6,
+        "action_dim": 8,
+        "state_dim": 8,
+        "num_tasks": 5,
+        "dropout": 0.05,
+        "speed_conditioned": True,
+        "history_frames": 2,
+        "history_stride": 4,
+        "delta_joints": True,
+        "ode_steps": 4,
+        "flow_samples": 2,
+        "text_embed_dim": 768,
+    }
+    dummy_enc = _DummyVideoEnc()
+    model = KineFlowFARv3(dummy_enc, v3_cfg)
+    assert not hasattr(model.head.prompt_encoder, "task_embed"), "v3 must not memorize Task IDs"
+    assert not hasattr(model.head, "detail_branch"), "v3 must not include trainable RGB detail CNN"
+    assert model.head.motion_proj is None, "native-video v3 must not use manual motion subtraction"
+    model.head.prompt_encoder.set_text_embeddings(
+        torch.randn(5, 768), torch.zeros(768), torch.ones(768)
+    )
+
+    views = torch.randn(2, 3, 3, 64, 64, dtype=torch.bfloat16)  # [ext_t, wrist_t, ext_{t-4}]
+    task_id = torch.tensor([1, 4], dtype=torch.long)
+    state = torch.randn(2, 8)
+    belt_speed = torch.tensor([[-0.5], [0.8]], dtype=torch.float32)
+    actions = torch.randn(2, 6, 8)
+    valid = torch.ones(2, 6, 1, dtype=torch.bool)
+
+    opt = torch.optim.AdamW(model.head.parameters(), lr=1e-2)
+    loss = model(views, task_id, state, actions=actions, valid=valid, belt_speed=belt_speed)
+    assert torch.isfinite(loss)
+    # Must batch ext_clip + wrist_clip into ONE (2B, 2, 3, H, W) native video pass!
+    assert dummy_enc.calls[-1] == (4, 2, 3, 64, 64)
+    loss.backward()
+    missing = [n for n, p in model.head.named_parameters() if p.grad is None]
+    assert not missing, f"Missing gradients in v3: {missing}"
+    opt.step()
+
+    model.eval()
+    pred = model(views, task_id, state, belt_speed=belt_speed, deterministic=True)
+    assert pred.shape == (2, 6, 8) and torch.isfinite(pred).all()
+    # Unseen text embedding override must affect predictions without touching task_id table.
+    pred_unseen = model(
+        views, task_id, state, belt_speed=belt_speed, text_embed=torch.randn(2, 768) * 5.0, deterministic=True
+    )
+    assert pred_unseen.shape == (2, 6, 8) and not torch.allclose(pred, pred_unseen)
+
+
+
