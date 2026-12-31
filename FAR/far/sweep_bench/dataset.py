@@ -349,6 +349,7 @@ class SweepBenchDataset(Dataset):
         prompt_vocab_size: int = PROMPT_VOCAB_SIZE,
         max_prompt_tokens: int = MAX_PROMPT_TOKENS,
         speed_conditioned: bool = True,
+        load_speed_target: bool = False,
     ) -> None:
         self.horizon = int(horizon)
         self.dual_view = bool(dual_view)
@@ -361,6 +362,7 @@ class SweepBenchDataset(Dataset):
         self.separate_speed = bool(separate_speed)
         self.include_prompt_tokens = bool(include_prompt_tokens)
         self.speed_conditioned = bool(speed_conditioned)
+        self.load_speed_target = bool(load_speed_target or speed_conditioned)
         if self.delta_joints and not use_state:
             raise ValueError("delta_joints=True requires use_state=True.")
         if self.history_frames not in (1, 2):
@@ -395,7 +397,7 @@ class SweepBenchDataset(Dataset):
         self._episode_speeds: np.ndarray | None = None
 
         need_state = bool(use_state)
-        need_speed = bool(use_state and (self.speed_conditioned or not self.separate_speed))
+        need_speed = bool(use_state and (self.load_speed_target or not self.separate_speed))
         computed_action, computed_state, ep_speeds = self._scan_episode_stats(
             need_action=(norm_stats is None),
             need_state=(need_state and state_norm_stats is None),
@@ -529,7 +531,7 @@ class SweepBenchDataset(Dataset):
             numeric = ["action"]
             if self.state_normalizer is not None:
                 numeric.append(STATE_COL)
-                if self.speed_conditioned or not self.separate_speed:
+                if self.load_speed_target or not self.separate_speed:
                     numeric.append(SPEED_COL)
             cols = list(numeric)
             if ep.format_version != "v3.0":
@@ -603,6 +605,7 @@ class SweepBenchDataset(Dataset):
             "task_id": torch.tensor(ep.task_id, dtype=torch.long),
         }
         if self.dual_view:
+            sample["has_prev"] = torch.tensor(bool(want_prev and not drop_prev), dtype=torch.bool)
             if want_prev:
                 prev_ext_t = ext_t if drop_prev else torch.from_numpy(np.array(prev_ext, dtype=np.uint8, copy=True)).permute(2, 0, 1)
                 cam_list = [ext_t, wrist_t, prev_ext_t]
@@ -625,7 +628,7 @@ class SweepBenchDataset(Dataset):
             joints = self.state_normalizer.normalize(torch.from_numpy(pq_data[STATE_COL][row].copy()))
             if self.separate_speed:
                 sample["state"] = joints
-                if self.speed_conditioned:
+                if self.load_speed_target:
                     sample["belt_speed"] = torch.from_numpy(pq_data[SPEED_COL][row].reshape(1).copy())
             else:
                 sample["state"] = torch.cat((joints, torch.from_numpy(pq_data[SPEED_COL][row].reshape(1).copy())))

@@ -154,7 +154,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--use-state", action="store_true",
                         help="Condition on joint state and belt speed (always on for sweep_v2).")
     parser.add_argument("--no-speed", action="store_true",
-                        help="sweep_v2 only: disable oracle belt speed (rely on 2-frame visual velocity).")
+                        help="Disable oracle belt speed input (default for sweep_v3 Zero-Oracle mode).")
+    parser.add_argument("--oracle-speed", action="store_true",
+                        help="sweep_v3 only: feed ground-truth simulator belt speed (upper-bound ablation).")
+    parser.add_argument("--no-predict-speed", action="store_true",
+                        help="sweep_v3 only: disable LatentVelocityHead auxiliary speed prediction.")
+    parser.add_argument("--speed-loss-weight", type=float, default=0.5,
+                        help="sweep_v3 only: weight on LatentVelocityHead Smooth-L1 loss (default: 0.5).")
     parser.add_argument("--history-frames", type=int, choices=(1, 2),
                         help="sweep_v2 exterior history frames (default: 2 for sweep_v2, 1 for legacy).")
     parser.add_argument("--history-stride", type=int, default=4,
@@ -209,7 +215,15 @@ def parse_args() -> argparse.Namespace:
     is_kineflow = is_v2 or is_v3
     if is_kineflow:
         args.use_state = True
-    args.speed_conditioned = (not args.no_speed) if is_kineflow else bool(args.use_state)
+    if is_v3:
+        args.speed_conditioned = bool(args.oracle_speed and not args.no_speed)
+        args.predict_speed = not args.no_predict_speed
+    elif is_v2:
+        args.speed_conditioned = not args.no_speed
+        args.predict_speed = False
+    else:
+        args.speed_conditioned = bool(args.use_state)
+        args.predict_speed = False
     args.history_frames = (2 if is_kineflow else 1) if args.history_frames is None else args.history_frames
     args.delta_joints = (not args.no_delta_joints) if is_kineflow else False
     args.detail_branch = (not args.no_detail_branch) if is_v2 else False
@@ -307,6 +321,7 @@ def train(args: argparse.Namespace, device: torch.device, rank: int, world: int)
         separate_speed=is_kineflow,
         include_prompt_tokens=is_kineflow,
         speed_conditioned=args.speed_conditioned,
+        load_speed_target=bool(args.speed_conditioned or args.predict_speed),
     )
 
     bert_bundle = None
@@ -331,6 +346,8 @@ def train(args: argparse.Namespace, device: torch.device, rank: int, world: int)
             "num_tasks": len(dataset.task_registry),
             "dropout": args.dropout,
             "speed_conditioned": args.speed_conditioned,
+            "predict_speed": args.predict_speed,
+            "speed_loss_weight": args.speed_loss_weight,
             "history_frames": args.history_frames,
             "history_stride": args.history_stride,
             "delta_joints": args.delta_joints,
@@ -350,6 +367,8 @@ def train(args: argparse.Namespace, device: torch.device, rank: int, world: int)
             "num_tasks": len(dataset.task_registry),
             "dropout": args.dropout,
             "speed_conditioned": args.speed_conditioned,
+            "predict_speed": args.predict_speed,
+            "speed_loss_weight": args.speed_loss_weight,
             "history_frames": args.history_frames,
             "history_stride": args.history_stride,
             "delta_joints": args.delta_joints,
@@ -471,6 +490,8 @@ def train(args: argparse.Namespace, device: torch.device, rank: int, world: int)
         "backbone": args.backbone,
         "use_state": args.use_state,
         "speed_conditioned": args.speed_conditioned,
+        "predict_speed": args.predict_speed,
+        "speed_loss_weight": args.speed_loss_weight if is_v3 else 0.0,
         "history_frames": args.history_frames,
         "history_stride": args.history_stride,
         "delta_joints": args.delta_joints,
@@ -517,6 +538,7 @@ def train(args: argparse.Namespace, device: torch.device, rank: int, world: int)
                           "tasks": len(dataset.task_registry), "frames": len(dataset),
                           "balance_speed": args.balance_speed, "speed_balance_power": args.speed_balance_power,
                           "delta_joints": args.delta_joints, "detail_branch": args.detail_branch,
+                          "speed_conditioned": args.speed_conditioned, "predict_speed": args.predict_speed,
                           "text_embed_dim": text_embed_dim, "dropout": args.dropout, "weight_decay": args.weight_decay,
                           "aug_shift": args.aug_shift, "aug_jitter": args.aug_jitter,
                           "history_frames": args.history_frames, "replan_steps": args.replan_steps}), flush=True)
@@ -537,7 +559,18 @@ def train(args: argparse.Namespace, device: torch.device, rank: int, world: int)
             update = (batch_index + 1) % args.accumulate == 0 or batch_index + 1 == len(loader)
             sync = network.no_sync() if world > 1 and not update else nullcontext()
             with sync, autocast(device):
-                if is_kineflow:
+                if is_v3:
+                    loss = network(
+                        batch["views"],
+                        batch["task_id"],
+                        batch["state"],
+                        actions=batch["actions"],
+                        valid=batch["valid"],
+                        belt_speed=batch.get("belt_speed"),
+                        prompt_tokens=batch.get("prompt_tokens"),
+                        has_prev=batch.get("has_prev"),
+                    )
+                elif is_v2:
                     loss = network(
                         batch["views"],
                         batch["task_id"],
@@ -564,10 +597,17 @@ def train(args: argparse.Namespace, device: torch.device, rank: int, world: int)
                 update_ema(ema, model.head, args.ema)
                 if rank == 0 and step % args.log_every == 0:
                     window, now = running - logged, time.monotonic()
-                    print(json.dumps({"step": step, "total_steps": total_updates,
-                                      "loss": round(float(window[0] / window[1]), 5), "lr": lr,
-                                      "samples_per_s": round(float(window[1]) * world / (now - logged_at), 1)}),
-                          flush=True)
+                    rec = {
+                        "step": step,
+                        "total_steps": total_updates,
+                        "loss": round(float(window[0] / window[1]), 5),
+                        "lr": lr,
+                        "samples_per_s": round(float(window[1]) * world / (now - logged_at), 1),
+                    }
+                    sp_mae = getattr(model.head, "_last_speed_mae_cms", None)
+                    if sp_mae is not None:
+                        rec["speed_mae_cms"] = round(float(sp_mae.item()), 2)
+                    print(json.dumps(rec), flush=True)
                     logged, logged_at = running.clone(), now
         if world > 1:
             dist.all_reduce(running)

@@ -82,12 +82,14 @@ def resolve_checkpoint_files(checkpoint: str | Path) -> tuple[Path, Path, Path]:
 
 @dataclass
 class _ConnState:
-    """Per-WebSocket-client rolling history fallback and deterministic RNG state."""
+    """Per-WebSocket-client rolling history fallback, latent-speed EMA, and deterministic RNG state."""
 
     prev_ext: np.ndarray | None = None
     prev_joints: np.ndarray | None = None
     prev_prompt: str | None = None
     prev_speed: float | None = None
+    ema_speed: float | None = None
+    saw_motion: bool = False
     generator: torch.Generator | None = None
 
 
@@ -147,6 +149,8 @@ class FARCheckpointPolicy:
             if self.is_kineflow
             else (self.state_normalizer is not None)
         )
+        self.predict_speed: bool = bool(model_cfg.get("predict_speed", False)) if self.arch == "sweep_v3" else False
+        self.speed_ema_alpha: float = float(os.environ.get("FAR_SPEED_EMA", "0.25"))
         env_steps = os.environ.get("FAR_ODE_STEPS")
         self.ode_steps: int | None = int(env_steps) if (env_steps and env_steps.strip()) else None
         self.deterministic: bool = os.environ.get("FAR_DETERMINISTIC", "0").strip() in ("1", "true", "True")
@@ -248,7 +252,9 @@ class FARCheckpointPolicy:
         speed = torch.tensor([encode_belt_speed(float(obs["belt_speed"]))], dtype=torch.float32)
         return torch.cat((self.state_normalizer.normalize(torch.from_numpy(joints)), speed))[None].to(self.device)
 
-    def _prepare_v2_item(self, obs: dict[str, Any], conn: _ConnState | None) -> tuple[np.ndarray, int, list[int], np.ndarray, float | None, torch.Tensor | None]:
+    def _prepare_v2_item(
+        self, obs: dict[str, Any], conn: _ConnState | None
+    ) -> tuple[np.ndarray, int, list[int], np.ndarray, float | None, torch.Tensor | None, bool]:
         ext_raw = obs.get("observation/exterior_image_1_left")
         wrist_raw = obs.get("observation/wrist_image_left")
         if not isinstance(ext_raw, np.ndarray) or not isinstance(wrist_raw, np.ndarray):
@@ -272,25 +278,30 @@ class FARCheckpointPolicy:
             belt_speed_raw = float(obs["belt_speed"])
             belt_speed_enc = encode_belt_speed(belt_speed_raw)
 
-        if prev_ext_from_stack is not None:
-            prev_ext = prev_ext_from_stack
-        elif conn is not None and conn.prev_ext is not None:
+        reset_detected = False
+        if conn is not None:
             reset_detected = (
-                conn.prev_prompt != prompt
+                (conn.prev_prompt is not None and conn.prev_prompt != prompt)
                 or (belt_speed_raw is not None and conn.prev_speed is not None and abs(belt_speed_raw - conn.prev_speed) > 1e-4)
                 or (conn.prev_joints is not None and float(np.max(np.abs(joints[:7] - conn.prev_joints[:7]))) > 0.65)
             )
+        if prev_ext_from_stack is not None:
+            prev_ext = prev_ext_from_stack
+        elif conn is not None and conn.prev_ext is not None:
             prev_ext = ext if reset_detected else conn.prev_ext
         else:
             prev_ext = ext
 
-        if conn is not None and prev_ext_from_stack is None:
-            conn.prev_ext = np.array(ext, dtype=np.uint8, copy=True)
+        has_motion = bool(self.history_frames >= 2 and not np.array_equal(ext, prev_ext))
+        if conn is not None:
+            if reset_detected or (conn.saw_motion and not has_motion):
+                conn.ema_speed = None
+                conn.saw_motion = False
+            if prev_ext_from_stack is None:
+                conn.prev_ext = np.array(ext, dtype=np.uint8, copy=True)
             conn.prev_joints = joints.copy()
             conn.prev_prompt = prompt
             conn.prev_speed = belt_speed_raw
-
-        # Stack raw uint8 views (V, H, W, 3) -> moved to GPU & preprocessed in a single batched op.
         if self.history_frames >= 2:
             views_u8 = np.stack((ext, wrist, prev_ext), axis=0)
         else:
@@ -298,7 +309,7 @@ class FARCheckpointPolicy:
         tid = self.resolve_task_id(prompt)
         ptoks = self._prompt_tokens(prompt)
         temb = self._resolve_text_embed(prompt, tid)
-        return views_u8, tid, ptoks, joints, belt_speed_enc, temb
+        return views_u8, tid, ptoks, joints, belt_speed_enc, temb, has_motion
 
     @torch.inference_mode()
     def infer_batch_v2(self, batch_items: list[tuple[dict[str, Any], _ConnState | None]]) -> list[dict[str, np.ndarray]]:
@@ -348,17 +359,49 @@ class FARCheckpointPolicy:
                 gen = self._batch_generator
 
         with autocast(self.device):
-            preds = self.model(
-                views,
-                task_id,
-                state_norm,
-                belt_speed=belt_speed,
-                prompt_tokens=prompt_tokens,
-                text_embed=text_embed,
-                ode_steps=self.ode_steps,
-                generator=gen,
-                deterministic=self.deterministic,
-            ).float().cpu()
+            if self.arch == "sweep_v3" and self.predict_speed and not self.speed_conditioned:
+                # Zero-Oracle Latent-Speed mode: predict speed from frozen V-JEPA 2 video latents + per-episode EMA.
+                ext_layers, wrist_layers, prev_ext_layers = self.model._encode_views(views)
+                v_raw = self.model.head.predict_speed_from_layers(ext_layers).float().cpu().reshape(bsz).tolist()
+                v_used: list[float] = []
+                alpha = self.speed_ema_alpha
+                for idx, (_, conn) in enumerate(batch_items):
+                    raw_v = float(max(-1.3, min(1.3, v_raw[idx])))
+                    has_motion = bool(prepared[idx][6])
+                    if conn is not None and alpha > 0.0:
+                        if has_motion:
+                            conn.saw_motion = True
+                            conn.ema_speed = raw_v if conn.ema_speed is None else ((1.0 - alpha) * conn.ema_speed + alpha * raw_v)
+                        v_used.append(conn.ema_speed if conn.ema_speed is not None else raw_v)
+                    else:
+                        v_used.append(raw_v)
+                pred_speed_t = torch.tensor(v_used, dtype=torch.float32, device=self.device).unsqueeze(-1)
+                preds = self.model.head.sample_actions(
+                    ext_layers,
+                    wrist_layers,
+                    task_id,
+                    state_norm,
+                    belt_speed=None,
+                    prompt_tokens=prompt_tokens,
+                    prev_ext_layers=prev_ext_layers,
+                    text_embed=text_embed,
+                    predicted_speed=pred_speed_t,
+                    ode_steps=self.ode_steps,
+                    generator=gen,
+                    deterministic=self.deterministic,
+                ).float().cpu()
+            else:
+                preds = self.model(
+                    views,
+                    task_id,
+                    state_norm,
+                    belt_speed=belt_speed,
+                    prompt_tokens=prompt_tokens,
+                    text_embed=text_embed,
+                    ode_steps=self.ode_steps,
+                    generator=gen,
+                    deterministic=self.deterministic,
+                ).float().cpu()
 
         actions_all = self.normalizer.unnormalize(preds)
         if self.delta_joints:

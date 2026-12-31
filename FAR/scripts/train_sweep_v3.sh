@@ -47,6 +47,10 @@ RESUME_FLAG=()
 if [[ "${RESUME:-0}" == "1" || -f "$OUTPUT/resume.pt" ]]; then
   RESUME_FLAG=(--resume)
 fi
+SPEED_FLAGS=(--speed-loss-weight "${SPEED_LOSS_WEIGHT:-0.5}")
+if [[ "${ORACLE_SPEED:-0}" == "1" ]]; then
+  SPEED_FLAGS=(--oracle-speed --speed-loss-weight "${SPEED_LOSS_WEIGHT:-0.5}")
+fi
 
 export OMP_NUM_THREADS=1
 export MKL_NUM_THREADS=1
@@ -78,6 +82,7 @@ CMD=(
   --ode-steps 8
   --vel-loss-weight 0.2
   --workers "$WORKERS"
+  "${SPEED_FLAGS[@]}"
   "${RESUME_FLAG[@]}"
 )
 

@@ -1,23 +1,26 @@
-"""KineFlow-FAR v3 (sweep_v3): Clean Native-Video JEPA + Compact Kinematic Flow-Matching Architecture.
+"""KineFlow-FAR v3 (sweep_v3): Clean Native-Video JEPA + Latent-Velocity Kinematic Flow Architecture.
 
 Research Question:
     Can a frozen video world model (V-JEPA 2) perceiving real multi-frame clips `[ext_{t-dt}, ext_t]`
     natively via 3D tubelet embeddings + 3D RoPE — paired with a compact, anti-overfit Kinematic Flow
-    Action Head (no trainable RGB CNN, no Task-ID memorization, no geometric spatial shifts) — capture
-    moving-conveyor dynamics directly in frozen latent space and generalize across seen & unseen speeds?
+    Action Head and a Spatial-Attention `LatentVelocityHead` — predict conveyor belt speed directly
+    from frozen video latents and drive moving-conveyor manipulation with ZERO oracle speed at eval?
 
 Key design simplifications over v2.1 (eliminating every empirically identified overfit source):
 1. Native-Video Frozen JEPA (`V-JEPA2-L` 304M or `V-JEPA2-H` 630M, hookless, 256x256 native):
-   - Feeds real 2-frame clip `[ext_{t-4}, ext_t]` + wrist clip in ONLY 2B passes (33% fewer passes
-     than 3-frame I-JEPA, and 2.1x lighter backbone with V-JEPA2-L).
+   - Feeds real 2-frame clip `[ext_{t-4}, ext_t]` + wrist clip in ONLY 2B passes (2.6x faster than I-JEPA-H).
    - Removes trainable RGB `HighResDetailBranch` CNN (0 trainable pixel parameters -> no background overfit).
    - Removes manual `f(ext_t) - f(ext_{t-4})` subtraction when `native_video=True`.
-2. Pure Centered-BERT Semantic Text Conditioning (~1.2M vs 8.5M):
+2. Spatial-Attention `LatentVelocityHead` (~0.85M, Zero-Oracle Speed):
+   - Dedicated per-layer fusion + 4-query cross-attention pooling over 256 exterior video latent tokens
+     (focusing on moving belt/objects, ignoring static background).
+   - Predicts continuous encoded belt speed `v_hat_enc` directly from frozen V-JEPA 2 latents; drives
+     both `speed_mlp` and Per-Horizon Kinematic Lead-Time `[t_k, v_hat, v_hat_mps * t_k]` with zero
+     oracle simulator speed at inference (with optional `--oracle-speed` upper-bound ablation).
+3. Pure Centered-BERT Semantic Text Conditioning (~1.18M vs 8.53M):
    - Removes `task_embed(387)` ID lookup and redundant hashed n-grams; generalizes to unseen phrasings.
-3. Compact Decoupled Context (4L x 768) + KV-Cached Kinematic Flow Expert (6L x 768):
-   - ~140M trainable params (vs 227M v2.1 / 391M legacy FAR), with `dropout=0.05` & `weight_decay=0.05`.
-   - Retains the core v2 breakthroughs: DynamicLayerFusion, Per-Horizon Kinematic Lead-Time
-     `[t_k, v_enc, v_mps * t_k]`, Residual Delta-Joints, and fast 8-step Midpoint ODE.
+4. Compact Decoupled Context (4L x 768) + KV-Cached Kinematic Flow Expert (6L x 768):
+   - ~139.4M trainable params (vs 226.9M v2.1 / 390.5M legacy FAR), with `dropout=0.05` & `weight_decay=0.05`.
 """
 
 from __future__ import annotations
@@ -37,6 +40,67 @@ from .sweep_v2 import (
     PROMPT_VOCAB_SIZE,
     Rope1D,
 )
+
+
+class LatentVelocityHead(nn.Module):
+    """Predict continuous encoded belt speed `(|v| - 0.25)/0.15` purely from frozen exterior video latents.
+
+    Uses dedicated per-layer softmax weights (independent of task/proprio) + 4-query spatial attention
+    pooling so static background patches are ignored while moving belt/object patches drive `v_hat`.
+    """
+
+    def __init__(
+        self,
+        in_dim: int,
+        num_layers: int,
+        pool_dim: int = 256,
+        num_queries: int = 4,
+        num_heads: int = 4,
+        dropout: float = 0.10,
+    ) -> None:
+        super().__init__()
+        self.num_layers = int(num_layers)
+        self.pool_dim = int(pool_dim)
+        self.num_queries = int(num_queries)
+        self.num_heads = int(num_heads)
+        self.head_dim = self.pool_dim // self.num_heads
+
+        # Mild prior favoring mid-to-late spatiotemporal layers while staying fully learnable across all L layers.
+        prior = torch.linspace(-0.5, 0.5, self.num_layers, dtype=torch.float32)
+        self.layer_logits = nn.Parameter(prior)
+        self.in_norm = nn.LayerNorm(in_dim)
+        self.queries = nn.Parameter(torch.randn(1, self.num_queries, self.pool_dim) * 0.02)
+        self.kv_proj = nn.Linear(in_dim, 2 * self.pool_dim, bias=False)
+        self.out_proj = nn.Linear(self.pool_dim, self.pool_dim, bias=False)
+        self.head = nn.Sequential(
+            nn.LayerNorm(self.num_queries * self.pool_dim),
+            nn.Dropout(dropout),
+            nn.Linear(self.num_queries * self.pool_dim, self.pool_dim),
+            nn.SiLU(),
+            nn.Dropout(dropout),
+            nn.Linear(self.pool_dim, 1),
+        )
+
+    def forward(self, ext_layers: torch.Tensor | list[torch.Tensor]) -> torch.Tensor:
+        """ext_layers: (B, L, N, D) or list of L tensors (B, N, D) -> encoded belt speed (B, 1) FP32."""
+        stacked = ext_layers if isinstance(ext_layers, torch.Tensor) else torch.stack(list(ext_layers), dim=1)
+        bsz, num_l, seq_len, dim = stacked.shape
+        device = stacked.device
+        with torch.autocast(device.type, enabled=False):
+            # Per-layer RMS normalization + learned scalar depth weighting in FP32
+            normed = F.layer_norm(stacked.float(), (dim,))
+            w = torch.softmax(self.layer_logits.float(), dim=0).view(1, num_l, 1, 1)
+            z = (normed * w).sum(dim=1)  # (B, N, D)
+            z = self.in_norm(z)
+            k, v = self.kv_proj(z).chunk(2, dim=-1)
+            q = self.queries.expand(bsz, -1, -1)
+            q = q.view(bsz, self.num_queries, self.num_heads, self.head_dim).transpose(1, 2)
+            k = k.view(bsz, seq_len, self.num_heads, self.head_dim).transpose(1, 2)
+            v = v.view(bsz, seq_len, self.num_heads, self.head_dim).transpose(1, 2)
+            pooled = F.scaled_dot_product_attention(q, k, v)
+            pooled = pooled.transpose(1, 2).reshape(bsz, self.num_queries, self.pool_dim)
+            pooled = self.out_proj(pooled).reshape(bsz, self.num_queries * self.pool_dim)
+            return self.head(pooled)
 
 
 class PureTextEncoder(nn.Module):
@@ -109,14 +173,16 @@ class PureTextEncoder(nn.Module):
 
 
 class SweepV3ActionHead(nn.Module):
-    """Compact, anti-overfit Kinematic Flow Action Head for native-video V-JEPA 2 (and static JEPA ablations)."""
+    """Compact, anti-overfit Kinematic Flow Action Head with optional LatentVelocityHead (Zero-Oracle)."""
 
     def __init__(self, config: dict) -> None:
         super().__init__()
         self.horizon = int(config["horizon"])
         self.action_dim = int(config["action_dim"])
         self.state_dim = int(config.get("state_dim", 8))
-        self.speed_conditioned = bool(config.get("speed_conditioned", True))
+        self.speed_conditioned = bool(config.get("speed_conditioned", False))
+        self.predict_speed = bool(config.get("predict_speed", not self.speed_conditioned))
+        self.speed_loss_weight = float(config.get("speed_loss_weight", 0.5))
         self.history_frames = int(config.get("history_frames", 2))
         self.history_stride = int(config.get("history_stride", 4))
         self.delta_joints = bool(config.get("delta_joints", True))
@@ -127,6 +193,7 @@ class SweepV3ActionHead(nn.Module):
         self.flow_samples = int(config.get("flow_samples", 4))
         self.vel_loss_weight = float(config.get("vel_loss_weight", 0.2))
         self.text_embed_dim = int(config.get("text_embed_dim", 768))
+        self.has_speed_signal = bool(self.speed_conditioned or self.predict_speed)
 
         in_dim = int(config.get("feature_dim", 1024))
         num_layers = int(config.get("feature_layers", 24))
@@ -144,6 +211,14 @@ class SweepV3ActionHead(nn.Module):
         dropout = float(config.get("dropout", 0.05))
         grid = int(config.get("grid_size", 16))
         patches = grid * grid
+
+        # 0. Auxiliary / Zero-Oracle Latent Velocity Head directly on frozen exterior video latents
+        self.vel_head = (
+            LatentVelocityHead(in_dim, num_layers, pool_dim=256, num_queries=4, num_heads=4, dropout=max(dropout, 0.10))
+            if self.predict_speed
+            else None
+        )
+        self._last_speed_mae_cms: torch.Tensor | None = None
 
         # 1. Pure semantic text + continuous FP32 Fourier state/speed encoders
         self.prompt_encoder = PureTextEncoder(
@@ -235,6 +310,11 @@ class SweepV3ActionHead(nn.Module):
         nn.init.zeros_(self.final_adaLN[-1].bias)
         self.action_out = nn.Linear(act_dim, self.action_dim)
 
+    def predict_speed_from_layers(self, ext_layers: torch.Tensor | list[torch.Tensor]) -> torch.Tensor:
+        if self.vel_head is None:
+            raise RuntimeError("This SweepV3ActionHead was built with predict_speed=False.")
+        return self.vel_head(ext_layers)
+
     def encode_context(
         self,
         ext_layers: torch.Tensor | list[torch.Tensor],
@@ -245,16 +325,20 @@ class SweepV3ActionHead(nn.Module):
         prompt_tokens: torch.Tensor | None = None,
         prev_ext_layers: torch.Tensor | list[torch.Tensor] | None = None,
         text_embed: torch.Tensor | None = None,
+        predicted_speed: torch.Tensor | None = None,
     ) -> tuple[list[tuple[torch.Tensor, torch.Tensor]], torch.Tensor]:
         bsz = state.shape[0]
         device = state.device
-        if self.speed_conditioned and belt_speed is None:
-            raise ValueError("This SweepV3 head requires belt_speed.")
-        belt_speed_val = (
-            belt_speed.float().reshape(bsz, 1)
-            if self.speed_conditioned
-            else torch.zeros(bsz, 1, device=device, dtype=torch.float32)
-        )
+        if self.speed_conditioned:
+            if belt_speed is None:
+                raise ValueError("This oracle-speed SweepV3 head requires belt_speed.")
+            belt_speed_val = belt_speed.float().reshape(bsz, 1)
+        elif self.predict_speed:
+            # Zero-Oracle mode: NEVER read ground-truth belt_speed; use latent-predicted speed (or EMA override).
+            v_hat = self.vel_head(ext_layers) if predicted_speed is None else predicted_speed.float().reshape(bsz, 1)
+            belt_speed_val = v_hat.clamp(-1.3, 1.3)
+        else:
+            belt_speed_val = torch.zeros(bsz, 1, device=device, dtype=torch.float32)
 
         with torch.autocast(device.type, enabled=False):
             task_vec = self.prompt_encoder(task_id, prompt_tokens, text_embed=text_embed).float()
@@ -293,7 +377,7 @@ class SweepV3ActionHead(nn.Module):
         with torch.autocast(device.type, enabled=False):
             t_grid = self.lead_times.view(1, self.horizon, 1).expand(bsz, -1, -1)
             v_enc = belt_speed_val.view(bsz, 1, 1).expand(-1, self.horizon, -1)
-            v_mps = (v_enc * 0.15 + 0.25) if self.speed_conditioned else torch.zeros_like(v_enc)
+            v_mps = (v_enc * 0.15 + 0.25) if self.has_speed_signal else torch.zeros_like(v_enc)
             disp = v_mps * t_grid
             kin_in = torch.cat((t_grid, v_enc, disp), dim=-1)
             kin_cond = self.kin_mlp(self.kin_fourier(kin_in))
@@ -331,11 +415,17 @@ class SweepV3ActionHead(nn.Module):
         prompt_tokens: torch.Tensor | None = None,
         prev_ext_layers: torch.Tensor | list[torch.Tensor] | None = None,
         text_embed: torch.Tensor | None = None,
+        has_prev: torch.Tensor | None = None,
         flow_samples: int | None = None,
     ) -> torch.Tensor:
+        v_pred = self.vel_head(ext_layers) if self.vel_head is not None else None
         kv_cache, base_act_cond = self.encode_context(
-            ext_layers, wrist_layers, task_id, state, belt_speed, prompt_tokens, prev_ext_layers,
+            ext_layers, wrist_layers, task_id, state,
+            belt_speed=(belt_speed if self.speed_conditioned else None),
+            prompt_tokens=prompt_tokens,
+            prev_ext_layers=prev_ext_layers,
             text_embed=text_embed,
+            predicted_speed=v_pred,
         )
         k_samples = self.flow_samples if flow_samples is None else int(flow_samples)
         bsz = actions.shape[0]
@@ -353,23 +443,39 @@ class SweepV3ActionHead(nn.Module):
         noise = torch.randn_like(target)
         x_tau = (1.0 - tau) * noise + tau * target
         v_target = target - noise
-        v_pred = self.predict_velocity(x_tau, tau.squeeze(-1), kv_rep, cond_rep)
+        v_flow_pred = self.predict_velocity(x_tau, tau.squeeze(-1), kv_rep, cond_rep)
 
         h_w = self.horizon_weights.view(1, self.horizon, 1)
         weights = valid_rep.float() * h_w
-        flow_err = F.smooth_l1_loss(v_pred, v_target, beta=0.1, reduction="none")
+        flow_err = F.smooth_l1_loss(v_flow_pred, v_target, beta=0.1, reduction="none")
         weights_exp = weights.expand_as(flow_err)
-        flow_loss = ((flow_err * weights_exp).sum((-2, -1)) / weights_exp.sum((-2, -1)).clamp_min(1.0)).mean()
+        total = ((flow_err * weights_exp).sum((-2, -1)) / weights_exp.sum((-2, -1)).clamp_min(1.0)).mean()
 
-        if self.vel_loss_weight <= 0.0 or self.horizon < 2:
-            return flow_loss
+        if self.vel_loss_weight > 0.0 and self.horizon >= 2:
+            a_hat = x_tau + (1.0 - tau) * v_flow_pred
+            vel_err = ((a_hat[:, 1:] - a_hat[:, :-1]) - (target[:, 1:] - target[:, :-1])).abs()
+            vel_valid = (valid_rep[:, 1:] & valid_rep[:, :-1]).float() * tau
+            vel_valid_exp = vel_valid.expand_as(vel_err)
+            vel_loss = ((vel_err * vel_valid_exp).sum((-2, -1)) / vel_valid_exp.sum((-2, -1)).clamp_min(1.0)).mean()
+            total = total + self.vel_loss_weight * vel_loss
 
-        a_hat = x_tau + (1.0 - tau) * v_pred
-        vel_err = ((a_hat[:, 1:] - a_hat[:, :-1]) - (target[:, 1:] - target[:, :-1])).abs()
-        vel_valid = (valid_rep[:, 1:] & valid_rep[:, :-1]).float() * tau
-        vel_valid_exp = vel_valid.expand_as(vel_err)
-        vel_loss = ((vel_err * vel_valid_exp).sum((-2, -1)) / vel_valid_exp.sum((-2, -1)).clamp_min(1.0)).mean()
-        return flow_loss + self.vel_loss_weight * vel_loss
+        if v_pred is not None and belt_speed is not None and self.speed_loss_weight > 0.0:
+            v_gt = belt_speed.float().reshape(bsz, 1)
+            mask = (
+                has_prev.float().reshape(bsz, 1)
+                if has_prev is not None
+                else torch.ones_like(v_gt)
+            )
+            denom = mask.sum().clamp_min(1.0)
+            # Only supervise LatentVelocityHead on genuine motion pairs (prev_ext != ext_t).
+            sp_err = F.smooth_l1_loss(v_pred, v_gt, beta=0.05, reduction="none") * mask
+            speed_loss = sp_err.sum() / denom
+            total = total + self.speed_loss_weight * speed_loss
+            with torch.no_grad():
+                # Convert encoded delta (1.0 = 0.15 m/s = 15 cm/s) to cm/s without CPU sync (torch.compile-friendly).
+                mae_enc = ((v_pred.detach() - v_gt).abs() * mask).sum() / denom
+                self._last_speed_mae_cms = mae_enc * 15.0
+        return total
 
     @torch.inference_mode()
     def sample_actions(
@@ -382,13 +488,14 @@ class SweepV3ActionHead(nn.Module):
         prompt_tokens: torch.Tensor | None = None,
         prev_ext_layers: torch.Tensor | list[torch.Tensor] | None = None,
         text_embed: torch.Tensor | None = None,
+        predicted_speed: torch.Tensor | None = None,
         ode_steps: int | None = None,
         generator: torch.Generator | None = None,
         deterministic: bool = False,
     ) -> torch.Tensor:
         kv_cache, base_act_cond = self.encode_context(
             ext_layers, wrist_layers, task_id, state, belt_speed, prompt_tokens, prev_ext_layers,
-            text_embed=text_embed,
+            text_embed=text_embed, predicted_speed=predicted_speed,
         )
         steps = self.ode_steps if ode_steps is None else int(ode_steps)
         bsz = state.shape[0]
@@ -429,6 +536,8 @@ class SweepV3ActionHead(nn.Module):
         prompt_tokens: torch.Tensor | None = None,
         prev_ext_layers: torch.Tensor | list[torch.Tensor] | None = None,
         text_embed: torch.Tensor | None = None,
+        has_prev: torch.Tensor | None = None,
+        predicted_speed: torch.Tensor | None = None,
         ode_steps: int | None = None,
         generator: torch.Generator | None = None,
         deterministic: bool = False,
@@ -437,12 +546,12 @@ class SweepV3ActionHead(nn.Module):
             return self.compute_flow_loss(
                 ext_layers, wrist_layers, task_id, state, actions, valid,
                 belt_speed=belt_speed, prompt_tokens=prompt_tokens, prev_ext_layers=prev_ext_layers,
-                text_embed=text_embed,
+                text_embed=text_embed, has_prev=has_prev,
             )
         return self.sample_actions(
             ext_layers, wrist_layers, task_id, state,
             belt_speed=belt_speed, prompt_tokens=prompt_tokens, prev_ext_layers=prev_ext_layers,
-            text_embed=text_embed,
+            text_embed=text_embed, predicted_speed=predicted_speed,
             ode_steps=ode_steps, generator=generator, deterministic=deterministic,
         )
 
@@ -505,6 +614,8 @@ class KineFlowFARv3(nn.Module):
         belt_speed: torch.Tensor | None = None,
         prompt_tokens: torch.Tensor | None = None,
         text_embed: torch.Tensor | None = None,
+        has_prev: torch.Tensor | None = None,
+        predicted_speed: torch.Tensor | None = None,
         ode_steps: int | None = None,
         generator: torch.Generator | None = None,
         deterministic: bool = False,
@@ -514,6 +625,6 @@ class KineFlowFARv3(nn.Module):
             ext_layers, wrist_layers, task_id, state,
             actions=actions, valid=valid,
             belt_speed=belt_speed, prompt_tokens=prompt_tokens, prev_ext_layers=prev_ext_layers,
-            text_embed=text_embed,
+            text_embed=text_embed, has_prev=has_prev, predicted_speed=predicted_speed,
             ode_steps=ode_steps, generator=generator, deterministic=deterministic,
         )

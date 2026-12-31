@@ -550,7 +550,9 @@ def test_kineflow_v3_native_video_vjepa2_and_clean_head() -> None:
         "state_dim": 8,
         "num_tasks": 5,
         "dropout": 0.05,
-        "speed_conditioned": True,
+        "speed_conditioned": False,
+        "predict_speed": True,
+        "speed_loss_weight": 0.5,
         "history_frames": 2,
         "history_stride": 4,
         "delta_joints": True,
@@ -563,6 +565,7 @@ def test_kineflow_v3_native_video_vjepa2_and_clean_head() -> None:
     assert not hasattr(model.head.prompt_encoder, "task_embed"), "v3 must not memorize Task IDs"
     assert not hasattr(model.head, "detail_branch"), "v3 must not include trainable RGB detail CNN"
     assert model.head.motion_proj is None, "native-video v3 must not use manual motion subtraction"
+    assert model.head.vel_head is not None, "Zero-Oracle v3 must instantiate LatentVelocityHead"
     model.head.prompt_encoder.set_text_embeddings(
         torch.randn(5, 768), torch.zeros(768), torch.ones(768)
     )
@@ -571,12 +574,14 @@ def test_kineflow_v3_native_video_vjepa2_and_clean_head() -> None:
     task_id = torch.tensor([1, 4], dtype=torch.long)
     state = torch.randn(2, 8)
     belt_speed = torch.tensor([[-0.5], [0.8]], dtype=torch.float32)
+    has_prev = torch.tensor([True, False], dtype=torch.bool)
     actions = torch.randn(2, 6, 8)
     valid = torch.ones(2, 6, 1, dtype=torch.bool)
 
     opt = torch.optim.AdamW(model.head.parameters(), lr=1e-2)
-    loss = model(views, task_id, state, actions=actions, valid=valid, belt_speed=belt_speed)
+    loss = model(views, task_id, state, actions=actions, valid=valid, belt_speed=belt_speed, has_prev=has_prev)
     assert torch.isfinite(loss)
+    assert model.head._last_speed_mae_cms is not None and torch.isfinite(model.head._last_speed_mae_cms)
     # Must batch ext_clip + wrist_clip into ONE (2B, 2, 3, H, W) native video pass!
     assert dummy_enc.calls[-1] == (4, 2, 3, 64, 64)
     loss.backward()
@@ -585,11 +590,18 @@ def test_kineflow_v3_native_video_vjepa2_and_clean_head() -> None:
     opt.step()
 
     model.eval()
-    pred = model(views, task_id, state, belt_speed=belt_speed, deterministic=True)
+    # Zero-Oracle inference requires NO belt_speed input at all!
+    pred = model(views, task_id, state, belt_speed=None, deterministic=True)
     assert pred.shape == (2, 6, 8) and torch.isfinite(pred).all()
+    # Passing a bogus oracle belt_speed in Zero-Oracle mode must be completely ignored (zero leak!).
+    pred_ignore = model(views, task_id, state, belt_speed=torch.tensor([[9.9], [-9.9]]), deterministic=True)
+    assert torch.allclose(pred, pred_ignore)
+    # Passing an EMA predicted_speed override must cleanly modulate predictions.
+    pred_ema = model(views, task_id, state, predicted_speed=torch.tensor([[-1.0], [1.0]]), deterministic=True)
+    assert pred_ema.shape == (2, 6, 8) and not torch.allclose(pred, pred_ema)
     # Unseen text embedding override must affect predictions without touching task_id table.
     pred_unseen = model(
-        views, task_id, state, belt_speed=belt_speed, text_embed=torch.randn(2, 768) * 5.0, deterministic=True
+        views, task_id, state, text_embed=torch.randn(2, 768) * 5.0, deterministic=True
     )
     assert pred_unseen.shape == (2, 6, 8) and not torch.allclose(pred, pred_unseen)
 
