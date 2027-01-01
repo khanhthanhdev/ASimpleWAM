@@ -362,7 +362,7 @@ class FARCheckpointPolicy:
             if self.arch == "sweep_v3" and self.predict_speed and not self.speed_conditioned:
                 # Zero-Oracle Latent-Speed mode: predict speed from frozen V-JEPA 2 video latents + per-episode EMA.
                 ext_layers, wrist_layers, prev_ext_layers = self.model._encode_views(views)
-                v_raw = self.model.head.predict_speed_from_layers(ext_layers).float().cpu().reshape(bsz).tolist()
+                v_raw = self.model.head.predict_speed_from_layers(ext_layers, motion_layers=prev_ext_layers).float().cpu().reshape(bsz).tolist()
                 v_used: list[float] = []
                 alpha = self.speed_ema_alpha
                 for idx, (_, conn) in enumerate(batch_items):

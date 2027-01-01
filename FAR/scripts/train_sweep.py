@@ -230,9 +230,9 @@ def parse_args() -> argparse.Namespace:
     if args.aug_shift is None:
         args.aug_shift = 6 if is_v2 else 0  # v3 disables spatial shifts to preserve 3D camera calibration.
     if args.aug_jitter is None:
-        args.aug_jitter = 0.15 if is_v2 else (0.08 if is_v3 else 0.0)
-    args.dropout = (0.05 if is_v3 else 0.0) if args.dropout is None else args.dropout
-    args.weight_decay = (0.05 if is_v3 else 0.01) if args.weight_decay is None else args.weight_decay
+        args.aug_jitter = 0.15 if is_v2 else 0.0  # Clean exact RGB for v3 (frozen V-JEPA 2 invariance).
+    args.dropout = 0.0 if args.dropout is None else args.dropout
+    args.weight_decay = 0.01 if args.weight_decay is None else args.weight_decay
     args.use_text_encoder = bool(is_kineflow and args.text_encoder and args.text_encoder.lower() != "none")
     args.epochs = (8 if is_v3 else defaults["epochs"]) if args.epochs is None else args.epochs
     args.lr = (1e-4 if is_kineflow else defaults["lr"]) if args.lr is None else args.lr
@@ -354,6 +354,7 @@ def train(args: argparse.Namespace, device: torch.device, rank: int, world: int)
             "ode_steps": args.ode_steps,
             "flow_samples": args.flow_samples,
             "vel_loss_weight": args.vel_loss_weight,
+            "prompt_vocab_size": int(SWEEP_V3_MODEL["prompt_vocab_size"]),
             "text_embed_dim": text_embed_dim,
         }
     elif is_v2:
@@ -443,7 +444,25 @@ def train(args: argparse.Namespace, device: torch.device, rank: int, world: int)
         model.head.compile()
 
     if is_kineflow:
-        groups, scales = [{"params": list(model.head.parameters())}], [1.0]
+        # Exclude 1D norms/biases, embeddings, layer_logits, and learned queries from weight decay.
+        decay_params, no_decay_params = [], []
+        for name, param in model.head.named_parameters():
+            if (
+                param.ndim < 2
+                or "embed" in name
+                or "layer_logits" in name
+                or "queries" in name
+            ):
+                no_decay_params.append(param)
+            else:
+                decay_params.append(param)
+        groups, scales = [], []
+        if decay_params:
+            groups.append({"params": decay_params, "weight_decay": args.weight_decay})
+            scales.append(1.0)
+        if no_decay_params:
+            groups.append({"params": no_decay_params, "weight_decay": 0.0})
+            scales.append(1.0)
     else:
         branch, rest = [], []
         for name, parameter in model.head.named_parameters():

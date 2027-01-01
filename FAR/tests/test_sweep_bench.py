@@ -464,6 +464,7 @@ def test_kineflow_v3_native_video_vjepa2_and_clean_head() -> None:
     import torch
     from transformers import VJEPA2Config, VJEPA2Model
     from far.encoders import FrozenEncoder
+    from far.sweep_v2 import tokenize_prompt
     from far.sweep_v3 import KineFlowFARv3
 
     # 1. Bitwise equivalence of hookless V-JEPA 2 fast path vs native VJEPA2Encoder on 5D real video clips.
@@ -549,7 +550,7 @@ def test_kineflow_v3_native_video_vjepa2_and_clean_head() -> None:
         "action_dim": 8,
         "state_dim": 8,
         "num_tasks": 5,
-        "dropout": 0.05,
+        "dropout": 0.0,
         "speed_conditioned": False,
         "predict_speed": True,
         "speed_loss_weight": 0.5,
@@ -558,17 +559,27 @@ def test_kineflow_v3_native_video_vjepa2_and_clean_head() -> None:
         "delta_joints": True,
         "ode_steps": 4,
         "flow_samples": 2,
+        "prompt_vocab_size": 4096,
         "text_embed_dim": 768,
     }
     dummy_enc = _DummyVideoEnc()
     model = KineFlowFARv3(dummy_enc, v3_cfg)
     assert not hasattr(model.head.prompt_encoder, "task_embed"), "v3 must not memorize Task IDs"
     assert not hasattr(model.head, "detail_branch"), "v3 must not include trainable RGB detail CNN"
-    assert model.head.motion_proj is None, "native-video v3 must not use manual motion subtraction"
+    assert model.head.motion_proj is not None, "v3.1 must fuse native motion residual onto sharp exterior tokens"
     assert model.head.vel_head is not None, "Zero-Oracle v3 must instantiate LatentVelocityHead"
     model.head.prompt_encoder.set_text_embeddings(
         torch.randn(5, 768), torch.zeros(768), torch.ones(768)
     )
+
+    # Order-preserving bigram+BERT prompt test: identical BERT vectors with reversed word order must differ!
+    toks_ab = tokenize_prompt("press the blue button, then the red button")
+    toks_ba = tokenize_prompt("press the red button, then the blue button")
+    prompt_tokens = torch.tensor([toks_ab, toks_ba], dtype=torch.long)
+    same_bert = torch.randn(1, 768).expand(2, 768)
+    with torch.no_grad():
+        pe_out = model.head.prompt_encoder(torch.tensor([0, 0]), prompt_tokens=prompt_tokens, text_embed=same_bert)
+    assert not torch.allclose(pe_out[0], pe_out[1]), "PureTextEncoder must distinguish reversed-order prompts"
 
     views = torch.randn(2, 3, 3, 64, 64, dtype=torch.bfloat16)  # [ext_t, wrist_t, ext_{t-4}]
     task_id = torch.tensor([1, 4], dtype=torch.long)
@@ -579,29 +590,35 @@ def test_kineflow_v3_native_video_vjepa2_and_clean_head() -> None:
     valid = torch.ones(2, 6, 1, dtype=torch.bool)
 
     opt = torch.optim.AdamW(model.head.parameters(), lr=1e-2)
-    loss = model(views, task_id, state, actions=actions, valid=valid, belt_speed=belt_speed, has_prev=has_prev)
+    loss = model(views, task_id, state, actions=actions, valid=valid,
+                 belt_speed=belt_speed, prompt_tokens=prompt_tokens, has_prev=has_prev)
     assert torch.isfinite(loss)
     assert model.head._last_speed_mae_cms is not None and torch.isfinite(model.head._last_speed_mae_cms)
-    # Must batch ext_clip + wrist_clip into ONE (2B, 2, 3, H, W) native video pass!
-    assert dummy_enc.calls[-1] == (4, 2, 3, 64, 64)
+    # Must batch ext_sharp + wrist_sharp + ext_motion into ONE (3B, 2, 3, H, W) native video pass!
+    assert dummy_enc.calls[-1] == (6, 2, 3, 64, 64)
     loss.backward()
     missing = [n for n, p in model.head.named_parameters() if p.grad is None]
-    assert not missing, f"Missing gradients in v3: {missing}"
+    assert not missing, f"Missing gradients in v3.1: {missing}"
     opt.step()
 
     model.eval()
+    ext_l, _, motion_l = model._encode_views(views)
+    v_from_motion = model.head.predict_speed_from_layers(ext_l, motion_layers=motion_l)
+    assert v_from_motion.shape == (2, 1) and torch.isfinite(v_from_motion).all()
     # Zero-Oracle inference requires NO belt_speed input at all!
-    pred = model(views, task_id, state, belt_speed=None, deterministic=True)
+    pred = model(views, task_id, state, belt_speed=None, prompt_tokens=prompt_tokens, deterministic=True)
     assert pred.shape == (2, 6, 8) and torch.isfinite(pred).all()
     # Passing a bogus oracle belt_speed in Zero-Oracle mode must be completely ignored (zero leak!).
-    pred_ignore = model(views, task_id, state, belt_speed=torch.tensor([[9.9], [-9.9]]), deterministic=True)
+    pred_ignore = model(views, task_id, state, belt_speed=torch.tensor([[9.9], [-9.9]]),
+                        prompt_tokens=prompt_tokens, deterministic=True)
     assert torch.allclose(pred, pred_ignore)
     # Passing an EMA predicted_speed override must cleanly modulate predictions.
-    pred_ema = model(views, task_id, state, predicted_speed=torch.tensor([[-1.0], [1.0]]), deterministic=True)
+    pred_ema = model(views, task_id, state, prompt_tokens=prompt_tokens,
+                     predicted_speed=torch.tensor([[-1.0], [1.0]]), deterministic=True)
     assert pred_ema.shape == (2, 6, 8) and not torch.allclose(pred, pred_ema)
     # Unseen text embedding override must affect predictions without touching task_id table.
     pred_unseen = model(
-        views, task_id, state, text_embed=torch.randn(2, 768) * 5.0, deterministic=True
+        views, task_id, state, prompt_tokens=prompt_tokens, text_embed=torch.randn(2, 768) * 5.0, deterministic=True
     )
     assert pred_unseen.shape == (2, 6, 8) and not torch.allclose(pred, pred_unseen)
 
